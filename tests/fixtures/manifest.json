@@ -1,0 +1,23 @@
+[
+  {
+    "file": "plain.pdf",
+    "sha256": "1328aa4ee6a212306c266e72553a00061c02503f3bcd23431801db393e495718",
+    "sizeBytes": 1378,
+    "pages": 3,
+    "embeddedAnnotations": false
+  },
+  {
+    "file": "embedded.pdf",
+    "sha256": "de8611de7d9cc12441f895f033ad37954a0c4489746e5debb297818e2e683b36",
+    "sizeBytes": 1619,
+    "pages": 3,
+    "embeddedAnnotations": true
+  },
+  {
+    "file": "different.pdf",
+    "sha256": "1bb40ecc71928353bf3e789cf0aee78372e4eb8db87070e8bab4eba5d42d717a",
+    "sizeBytes": 1378,
+    "pages": 3,
+    "embeddedAnnotations": false
+  }
+]

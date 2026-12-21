@@ -1,0 +1,9 @@
+{
+  "issuer": "ADMIN_USER_ID",
+  "recipient": "MEMBER_USER_ID",
+  "groupId": "PRIVATE_GROUP_ID",
+  "write": false,
+  "host": "PUBLIC_IPV4",
+  "sshPort": 22,
+  "hostKey": "ssh-ed25519 SERVER_PUBLIC_KEY"
+}

@@ -1,0 +1,15 @@
+{
+  "stateDir": "/ABSOLUTE/PRIVATE/DIRECTORY/state",
+  "storageNamespace": "REPLACE_WITH_UNIQUE_NAMESPACE",
+  "groups": ["REPLACE_PRIVATE_GROUP_ID"],
+  "port": 28475,
+  "memberPort": 28476,
+  "memberUser": "paperbridge_reader",
+  "openlistMount": "paperbridge",
+  "openlistOrigin": "http://127.0.0.1:5244",
+  "openlistTokenFile": "/ABSOLUTE/PRIVATE/DIRECTORY/openlist-token",
+  "lowMemory": true,
+  "maxBytes": 104857600,
+  "standardHashes": {},
+  "maxSpoolBytes": 268435456
+}

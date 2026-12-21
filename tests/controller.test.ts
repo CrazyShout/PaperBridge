@@ -1,0 +1,1187 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, readFile, copyFile, stat, link, unlink } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { createHash, randomUUID } from 'node:crypto';
+import { Controller, start } from '../plugin/src/main.ts';
+import { identityKey, GateError } from '../shared/model.ts';
+
+async function harness() {
+  const root = await mkdtemp(path.join(tmpdir(), 'zgcs-controller-'));
+  await mkdir(path.join(root, 'group-cloud-sync'));
+  let user = '10',
+    pref = false,
+    prefObserver: any,
+    transportCalls = 0,
+    moves = 0;
+  const item: any = {
+    id: 1,
+    key: 'ATTACH01',
+    libraryID: 2,
+    deleted: false,
+    library: { libraryType: 'group', editable: true, filesEditable: true },
+    isPDFAttachment: () => true,
+    isStoredFileAttachment: () => true,
+    attachmentSyncedHash: null,
+    synced: true,
+    version: 1,
+    _updateAttachmentStates() {},
+  };
+  const noop = () => {};
+  const z: any = {
+    Users: { getCurrentUserID: () => user },
+    Groups: { getGroupIDFromLibraryID: () => 123 },
+    Items: { exists: () => true, getAsync: async () => item, merge: noop, moveChildItems: noop },
+    Prefs: {
+      get: () => pref,
+      set: (_: string, v: boolean) => {
+        pref = v;
+        prefObserver?.observe();
+      },
+    },
+    Reader: { _readers: [], open: noop, openPreview: noop },
+    Sync: {
+      Runner: { getAPIClient: () => ({}) },
+      Data: {
+        Local: {
+          getCacheObject: async () => ({ key: item.key, version: item.version, data: {} }),
+          _saveObjectFromJSON: async (obj: any, json: any, options: any) =>
+            obj.save({ notifierQueue: options.notifierQueue, skipEditCheck: true }),
+        },
+      },
+      Storage: {
+        Local: { getEnabledForLibrary: noop },
+        Mode: { ZFS: { prototype: { uploadFile: noop, downloadFile: noop } } },
+      },
+    },
+    PDFWorker: { import: noop, export: noop, deletePages: noop, rotatePages: noop },
+    Annotations: { saveFromJSON: noop },
+    Item: { prototype: { _saveData: noop, _eraseData: noop } },
+    Notifier: { registerObserver: () => 1, unregisterObserver: noop, trigger: async () => {} },
+    logError: noop,
+    getStorageDirectory: () => ({ path: root }),
+  };
+  const h: any = {
+    Zotero: z,
+    PathUtils: { join: path.join, parent: path.dirname },
+    Services: {
+      uuid: { generateUUID: () => '{' + randomUUID() + '}' },
+      prefs: {
+        addObserver: (_: string, o: any) => {
+          prefObserver = o;
+        },
+        removeObserver: () => {
+          prefObserver = null;
+        },
+        savePrefFile: noop,
+      },
+    },
+    IOUtils: {
+      makeDirectory: (p: string) => mkdir(p, { recursive: true }),
+      exists: async (p: string) => !!(await stat(p).catch(() => null)),
+      writeUTF8: (p: string, text: string) => writeFile(p, text),
+      copy: (from: string, to: string) => copyFile(from, to, constants.COPYFILE_EXCL),
+      move: async (from: string, to: string) => {
+        moves++;
+        await link(from, to);
+        await unlink(from);
+      },
+      remove: (p: string) =>
+        unlink(p).catch((e: any) => {
+          if (e.code !== 'ENOENT') throw e;
+        }),
+      stat,
+    },
+    setTimeout: (fn: any, ms: number) => setTimeout(fn, ms).unref(),
+    clearTimeout,
+  };
+  const config: any = {
+    schemaVersion: 1,
+    profileId: randomUUID(),
+    dataDir: root,
+    storageNamespace: 'test-space',
+    groupIds: ['123'],
+    expectedUserId: '10',
+    autoUpload: false,
+    endpoint: 'http://127.0.0.1:28472/',
+    sessionToken: 'a'.repeat(64),
+    maxBytes: 4096,
+    standardHashes: {},
+  };
+  const c = new Controller(h, config, {
+    schemaVersion: 1,
+    profileId: config.profileId,
+    userId: user,
+    manifests: {},
+    tasks: {},
+    conflicts: {},
+  });
+  const file = path.join(root, 'paper.pdf'),
+    bytes = Buffer.from('%PDF-1.7\nsynthetic controller test\n');
+  const expected = { sha256: createHash('sha256').update(bytes).digest('hex'), sizeBytes: bytes.length };
+  const manifest: any = {
+    ...c.identity(item),
+    ...expected,
+    schemaVersion: 1,
+    zoteroAPIOrigin: 'https://api.zotero.org',
+    libraryType: 'group',
+    parentItemKey: null,
+    manifestRevision: 1,
+    contentRevision: 1,
+    status: 'ready',
+    mimeType: 'application/pdf',
+  };
+  c.files.noLinks = async () => {};
+  c.files.space = async () => {};
+  c.files.attachmentPath = async () => file;
+  c.files.digest = async (p: string) => {
+    const b = await readFile(p);
+    return { sha256: createHash('sha256').update(b).digest('hex'), sizeBytes: b.length };
+  };
+  c.transport.manifest = async () => {
+    throw new GateError('not_published');
+  };
+  c.transport.metadata = async () => ({
+    key: item.key,
+    version: 1,
+    parentItemKey: null,
+    hasOfficialFile: false,
+  });
+  c.transport.download = async (_: any, __: any, dest: string) => {
+    transportCalls++;
+    await writeFile(dest, bytes, { flag: 'wx' });
+  };
+  c.transport.publish = async () => {
+    transportCalls++;
+    return manifest;
+  };
+  return {
+    c,
+    h,
+    z,
+    root,
+    item,
+    file,
+    bytes,
+    manifest,
+    setUser: (v: string) => {
+      user = v;
+    },
+    calls: () => transportCalls,
+    moves: () => moves,
+  };
+}
+
+test('account switch during final path resolution cannot commit a downloaded PDF', async () => {
+  const { c, item, file, setUser, moves, manifest } = await harness();
+  let calls = 0;
+  c.transport.manifest = async () => manifest;
+  c.files.attachmentPath = async () => {
+    if (++calls === 2) setUser('20');
+    return file;
+  };
+  await assert.rejects(c.ensure(item), /account_changed/);
+  assert.equal(moves(), 0, 'download committed after account switch');
+  assert.equal(await stat(file).catch(() => null), null);
+});
+test('write permission lost during snapshot preparation blocks network publication', async () => {
+  const { c, item, file, bytes, calls } = await harness();
+  await writeFile(file, bytes);
+  const digest = c.files.digest;
+  c.files.digest = async (p) => {
+    const result = await digest(p);
+    if (p.includes('/staging/')) item.library.filesEditable = false;
+    return result;
+  };
+  await assert.rejects(c.publish(item), /permission_denied/);
+  assert.equal(calls(), 0);
+  assert.equal(c.state.tasks[identityKey(c.identity(item))].state, 'needs_auth');
+});
+test('changed source cannot reuse an already staged operation with a different hash', async () => {
+  const { c, item, root, file, bytes, calls } = await harness();
+  await writeFile(file, bytes);
+  const op = randomUUID(),
+    staging = path.join(root, 'group-cloud-sync', 'staging');
+  await mkdir(staging);
+  const snapshot = path.join(staging, op + '.pdf');
+  await writeFile(snapshot, '%PDF-1.7\nprevious immutable candidate\n');
+  c.state.tasks[identityKey(c.identity(item))] = {
+    operationId: op,
+    userId: '10',
+    profileId: c.config.profileId,
+    state: 'retry_wait',
+    snapshot,
+  };
+  await assert.rejects(c.publish(item), /content_conflict/);
+  assert.equal(calls(), 0);
+  assert.equal(c.state.tasks[identityKey(c.identity(item))].state, 'conflict');
+  assert.equal(await readFile(snapshot, 'utf8'), '%PDF-1.7\nprevious immutable candidate\n');
+});
+test('an accidental native file-sync enable latches publication until explicit repair verification', async () => {
+  const { c, z, item, file, bytes, calls } = await harness();
+  await writeFile(file, bytes);
+  await c.initialize();
+  z.Prefs.set('sync.storage.groups.enabled', true);
+  assert.equal(z.Prefs.get(), false);
+  await assert.rejects(c.publish(item), /isolation_broken/);
+  assert.equal(calls(), 0);
+  await (c as any).confirmIsolation();
+  await c.publish(item);
+  assert.equal(calls(), 1);
+  await c.stop();
+});
+test('plugin shutdown waits for its pending operation before returning', async () => {
+  const { c } = await harness();
+  await c.initialize();
+  let finish: any,
+    stopped = false;
+  const pending = c.exclusive(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  const stop = c.stop().then(() => {
+    stopped = true;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(stopped, false, 'shutdown returned while old instance could still write state');
+  finish();
+  await pending;
+  await stop;
+  assert.equal(stopped, true);
+});
+test('startup closes an enabled native group transfer setting before asynchronous setup', async () => {
+  const { c, z, h, item } = await harness();
+  z.Prefs.set('sync.storage.groups.enabled', true);
+  const make = h.IOUtils.makeDirectory;
+  h.IOUtils.makeDirectory = async (p) => {
+    assert.equal(z.Prefs.get(), false);
+    return make(p);
+  };
+  await c.initialize();
+  assert.equal(c.state.isolationFault, true);
+  await assert.rejects(c.publish(item), /isolation_broken/);
+  await c.stop();
+});
+test('verification finishing after plugin shutdown cannot create stale conflict state', async () => {
+  const { c, item, manifest } = await harness();
+  await c.initialize();
+  c.state.manifests[identityKey(c.identity(item))] = manifest;
+  let entered: any, finish: any;
+  const started = new Promise((resolve) => {
+    entered = resolve;
+  });
+  c.files.digest = async () => {
+    entered();
+    return new Promise((resolve) => {
+      finish = resolve;
+    });
+  };
+  const verify = c.verify(item),
+    rejected = assert.rejects(verify, /plugin_stopped/);
+  await started;
+  await c.stop();
+  finish({ sha256: 'f'.repeat(64), sizeBytes: 100 });
+  await rejected;
+  assert.deepEqual(c.state.conflicts, {});
+});
+test('native remote annotation application does not require a local PDF and local saves cannot borrow its queue', async () => {
+  const { c, z, item } = await harness();
+  let persisted = 0,
+    entered: any,
+    release: any;
+  const started = new Promise((resolve) => {
+    entered = resolve;
+  });
+  const continueRemote = new Promise((resolve) => {
+    release = resolve;
+  });
+  z.Item.prototype._saveData = async () => {
+    persisted++;
+  };
+  z.Sync.Data.Local._saveObjectFromJSON = async (obj: any, json: any, options: any) => {
+    entered();
+    await continueRemote;
+    return obj.save({ notifierQueue: options.notifierQueue, skipEditCheck: true });
+  };
+  await c.initialize();
+  c.verify = async () => {
+    throw Error('missing_local_pdf');
+  };
+  const make = (): any => ({
+    parentItem: item,
+    isAnnotation: () => true,
+    _changed: { annotation: { comment: true } },
+    save(options: any) {
+      return z.Item.prototype._saveData.call(this, { options: { ...options } });
+    },
+  });
+  const remote = make(),
+    other = make(),
+    queue = {};
+  const pending = z.Sync.Data.Local._saveObjectFromJSON(remote, {}, { notifierQueue: queue });
+  await started;
+  await assert.rejects(remote.save({ skipSyncedUpdate: true }), /missing_local_pdf/);
+  await assert.rejects(other.save({ notifierQueue: queue }), /missing_local_pdf/);
+  release();
+  await pending;
+  assert.equal(persisted, 1);
+  await assert.rejects(remote.save({ notifierQueue: queue }), /missing_local_pdf/);
+  remote._changed = { primaryData: { version: true, synced: true } };
+  await remote.save({ skipAll: true });
+  assert.equal(persisted, 2);
+  await c.stop();
+});
+
+for (const data of [{ md5: 'a'.repeat(32) }, { mtime: 1000000000000 }]) {
+  test(
+    'received legacy storage metadata requires explicit consensus even without a native synced hash: ' +
+      Object.keys(data)[0],
+    async () => {
+      const { c, z, item, file, bytes, calls, manifest } = await harness();
+      await writeFile(file, bytes);
+      c.transport.metadata = async () => ({
+        key: item.key,
+        version: 1,
+        parentItemKey: null,
+        hasOfficialFile: !!('md5' in data || 'mtime' in data),
+      });
+      assert.equal(item.attachmentSyncedHash, null);
+      await assert.rejects(c.publish(item), /legacy_requires_consensus/);
+      assert.equal(calls(), 0);
+      c.config.standardHashes[item.key] = manifest.sha256;
+      await c.publish(item);
+      assert.equal(calls(), 1);
+    },
+  );
+}
+test('missing or newer official metadata and stale parents cannot be published', async () => {
+  const { c, item, file, bytes, calls } = await harness();
+  await writeFile(file, bytes);
+  c.transport.metadata = async () => {
+    throw new GateError('invalid_metadata');
+  };
+  await assert.rejects(c.publish(item), /invalid_metadata/);
+  for (const meta of [
+    { version: 2, parentItemKey: null },
+    { version: 1, parentItemKey: 'PARENT01' },
+  ]) {
+    c.transport.metadata = async () => ({ key: item.key, ...meta, hasOfficialFile: false });
+    await assert.rejects(c.publish(item), /waiting_metadata/);
+    assert.equal(calls(), 0);
+  }
+});
+test('native uploaded legacy hash still requires consensus without any sync cache row', async () => {
+  const { c, z, item, file, bytes, calls, manifest } = await harness();
+  await writeFile(file, bytes);
+  item.attachmentSyncedHash = 'b'.repeat(32);
+  z.Sync.Data.Local.getCacheObject = async () => false;
+  await assert.rejects(c.publish(item), /legacy_requires_consensus/);
+  assert.equal(calls(), 0);
+  c.config.standardHashes[item.key] = manifest.sha256;
+  await c.publish(item);
+  assert.equal(calls(), 1);
+});
+test('desktop API factory stays untouched and only the bound service can check metadata', async () => {
+  const { c, z, item, file, bytes, calls, setUser } = await harness();
+  await writeFile(file, bytes);
+  let reads = 0;
+  const untouched = () => {
+    throw Error('desktop API must not be used');
+  };
+  z.Sync.Runner.getAPIClient = untouched;
+  z.Sync.Data.Local.getCacheObject = untouched;
+  c.transport.metadata = async (i) => {
+    reads++;
+    assert.deepEqual(i, c.identity(item));
+    return { key: item.key, version: 1, parentItemKey: null, hasOfficialFile: true };
+  };
+  await c.initialize();
+  assert.equal(z.Sync.Runner.getAPIClient, untouched);
+  await assert.rejects(c.publish(item), /legacy_requires_consensus/);
+  assert.equal(calls(), 0);
+  assert.equal(reads, 1);
+  setUser('20');
+  await assert.rejects(c.publish(item), /account_changed/);
+  assert.equal(reads, 1);
+  await c.stop();
+});
+test('native batch version may be newer than authoritative unchanged item version', async () => {
+  const { c, item, file, bytes, calls } = await harness();
+  await writeFile(file, bytes);
+  item.version = 2;
+  await c.initialize();
+  await c.publish(item);
+  assert.equal(calls(), 1);
+  await c.stop();
+});
+test('parent merge preserves each managed attachment key before native deduplication and direct coalescing is blocked', async () => {
+  const { c, z, item } = await harness();
+  let moved = false,
+    merged = false;
+  const master = { id: 30, libraryID: 2, isRegularItem: () => true },
+    parent = { id: 20, libraryID: 2, getAttachments: () => [item.id] };
+  item.parentItemID = 20;
+  item.parentItem = parent;
+  item.save = async () => {
+    moved = true;
+  };
+  let inTransaction = false,
+    transactions = 0;
+  z.DB = {
+    executeTransaction: async (fn: any) => {
+      assert.equal(inTransaction, false);
+      inTransaction = true;
+      transactions++;
+      try {
+        return await fn();
+      } finally {
+        inTransaction = false;
+      }
+    },
+  };
+  z.Items.merge = () =>
+    z.DB.executeTransaction(async () => {
+      assert.equal(item.parentItemID, 30);
+      assert.equal(moved, true);
+      merged = true;
+    });
+  await c.initialize();
+  await z.Items.merge(master, [parent]);
+  assert.equal(merged, true);
+  assert.equal(item.key, 'ATTACH01');
+  assert.equal(transactions, 1);
+  assert.throws(() => z.Items.moveChildItems(item, { ...item, key: 'ATTACH02' }), /attachment_merge_blocked/);
+  await c.stop();
+});
+
+async function p3Harness() {
+  const f = await harness();
+  f.c.config.autoUpload = true;
+  f.c.transport.manifest = async () => f.manifest;
+  f.h.setTimeout = (fn: any, ms: number) => {
+    const timer = setTimeout(fn, ms);
+    timer.unref();
+    return timer;
+  };
+  f.item.getFilePath = () => f.file;
+  f.c.transport.metadata = async () => ({
+    key: f.item.key,
+    version: 1,
+    parentItemKey: null,
+    hasOfficialFile: false,
+  });
+  f.z.Groups.getLibraryIDFromGroupID = () => 2;
+  f.z.Items.getByLibraryAndKeyAsync = async () => f.item;
+  f.z.Items.getAll = async () => [f.item, { isPDFAttachment: () => false }];
+  f.z.Notifier.registerObserver = () => 1;
+  f.z.Notifier.unregisterObserver = () => {};
+  return f;
+}
+test('P3 startup reconciliation deduplicates events and skips metadata/annotation changes after ready', async () => {
+  const f = await p3Harness();
+  await writeFile(f.file, f.bytes);
+  let writes = 0;
+  f.c.transport.publish = async () => {
+    writes++;
+    return f.manifest;
+  };
+  await f.c.initialize();
+  await f.c.reconcile();
+  await f.c.reconcile();
+  assert.equal(Object.keys(f.c.state.tasks).length, 1);
+  await (f.c as any).runQueue();
+  assert.equal(writes, 0, 'existing server manifest should require no PUT');
+  await f.c.reconcile();
+  await (f.c as any).runQueue();
+  assert.equal(writes, 0);
+  assert.equal(Object.values(f.c.state.tasks)[0].state, 'ready');
+  await f.c.stop();
+});
+test('P3 new upload waits for official metadata, then persists one immutable operation', async () => {
+  const f = await p3Harness();
+  await writeFile(f.file, f.bytes);
+  let writes = 0;
+  f.c.transport.manifest = async () => {
+    throw new GateError('not_published');
+  };
+  f.c.transport.publish = async () => {
+    writes++;
+    return f.manifest;
+  };
+  f.item.synced = false;
+  f.z.Sync.Data.Local.getCacheObject = async () => {
+    throw Error('native_cache_not_used_in_P3');
+  };
+  await f.c.initialize();
+  await f.c.reconcile();
+  await (f.c as any).runQueue();
+  const task = Object.values(f.c.state.tasks)[0],
+    op = task.operationId;
+  assert.equal(task.state, 'waiting_metadata');
+  assert.equal(writes, 0);
+  f.item.synced = true;
+  task.nextAttemptAt = 0;
+  await (f.c as any).runQueue();
+  assert.equal(task.state, 'ready');
+  assert.equal(task.operationId, op);
+  assert.equal(writes, 1);
+  await f.c.stop();
+});
+test('P3 metadata-only missing PDF is not prefetched; an open failure queues one download with retry', async () => {
+  const f = await p3Harness();
+  let attempts = 0;
+  const download = f.c.transport.download;
+  f.c.transport.download = async (...args: any[]) => {
+    attempts++;
+    if (attempts === 1) throw new GateError('transport_failed');
+    return (download as any)(...args);
+  };
+  await f.c.initialize();
+  await f.c.reconcile();
+  assert.equal(Object.keys(f.c.state.tasks).length, 0);
+  await assert.rejects(f.c.ensure(f.item), /transport_failed/);
+  const task = Object.values(f.c.state.tasks)[0];
+  assert.equal(task.kind, 'download');
+  assert.equal(task.state, 'retry_wait');
+  await f.c.retryPending();
+  await (f.c as any).runQueue();
+  assert.equal(task.state, 'ready');
+  assert.equal(attempts, 2);
+  assert.equal((await readFile(f.file)).toString(), f.bytes.toString());
+  await f.c.stop();
+});
+test('P3 permission loss before publish and account switch stop queued work without losing original binding', async () => {
+  const f = await p3Harness();
+  await writeFile(f.file, f.bytes);
+  await f.c.initialize();
+  await f.c.reconcile();
+  f.item.library.filesEditable = false;
+  await (f.c as any).runQueue();
+  const task = Object.values(f.c.state.tasks)[0];
+  assert.equal(task.state, 'needs_auth');
+  assert.equal(f.calls(), 0);
+  f.setUser('20');
+  await (f.c as any).runQueue();
+  assert.equal(task.error, 'account_changed');
+  assert.equal(task.userId, '10');
+  assert.equal(f.calls(), 0);
+  await f.c.stop();
+});
+
+test('P3 ready metadata moves remain readable without another publication', async () => {
+  const f = await p3Harness();
+  await writeFile(f.file, f.bytes);
+  let puts = 0;
+  f.c.transport.publish = async () => {
+    puts++;
+    return f.manifest;
+  };
+  await f.c.initialize();
+  await f.c.reconcile();
+  await (f.c as any).runQueue();
+  f.item.parentItem = { key: 'PARENT02' };
+  await f.c.publish(f.item);
+  assert.equal(puts, 0);
+  assert.equal(Object.values(f.c.state.tasks)[0].state, 'ready');
+  await f.c.stop();
+});
+test('P3 cancelling and requeueing retains old operation and rejects changed snapshot bytes', async () => {
+  const f = await p3Harness();
+  await writeFile(f.file, f.bytes);
+  await f.c.initialize();
+  await f.c.reconcile();
+  const key = identityKey(f.c.identity(f.item)),
+    old = f.c.state.tasks[key];
+  const snapshot = path.join(f.root, 'original.pdf');
+  await writeFile(snapshot, f.bytes);
+  old.snapshot = snapshot;
+  await f.c.cancelTask(f.item);
+  assert.equal(old.state, 'cancelled');
+  await f.c.restartTask(f.item);
+  assert.notEqual(f.c.state.tasks[key].operationId, old.operationId);
+  assert.equal(f.c.state.retiredTasks?.[old.operationId].snapshot, snapshot);
+  f.c.state.tasks[key].snapshot = snapshot;
+  await writeFile(f.file, '%PDF-changed');
+  await assert.rejects(f.c.restartTask(f.item), /local_content_changed/);
+  await f.c.stop();
+});
+
+test('P3 startup rejects missing or mismatched account binding before installing hooks', async () => {
+  const f = await harness();
+  const profile = path.join(f.root, 'profile');
+  await mkdir(profile);
+  f.z.Profile = { dir: profile };
+  f.z.DataDirectory = { dir: f.root };
+  f.z.version = '10.0.6';
+  f.h.Services.appinfo = { OS: 'Darwin', appBuildID: '20261007113827' };
+  f.h.IOUtils.readJSON = async (p: string) => JSON.parse(await readFile(p, 'utf8'));
+  const file = path.join(profile, 'group-cloud-sync.json');
+  await writeFile(file, JSON.stringify({ ...f.c.config, expectedUserId: undefined }));
+  await assert.rejects(start(f.h), /invalid_config/);
+  f.c.config.expectedUserId = '8';
+  await writeFile(file, JSON.stringify(f.c.config));
+  await assert.rejects(start(f.h), /account_changed/);
+  assert.equal(f.calls(), 0);
+});
+test('persisted operation traversal or outside snapshot is rejected before startup file work', async () => {
+  const f = await harness();
+  f.c.config.expectedUserId = '10';
+  const profile = path.join(f.root, 'profile');
+  await mkdir(profile);
+  f.z.Profile = { dir: profile };
+  f.z.DataDirectory = { dir: f.root };
+  f.z.version = '10.0.6';
+  f.h.Services.appinfo = { OS: 'Darwin', appBuildID: '20261007113827' };
+  f.h.IOUtils.readJSON = async (p: string) => JSON.parse(await readFile(p, 'utf8'));
+  await writeFile(path.join(profile, 'group-cloud-sync.json'), JSON.stringify(f.c.config));
+  await writeFile(
+    path.join(f.root, '.zgcs-isolated.json'),
+    JSON.stringify({ profileId: f.c.config.profileId, profileDir: profile }),
+  );
+  const key = identityKey(f.c.identity(f.item));
+  for (const fields of [
+    { operationId: '../../outside' },
+    { operationId: randomUUID(), snapshot: path.join(f.root, 'outside.pdf') },
+  ]) {
+    f.c.state.tasks[key] = {
+      userId: '10',
+      profileId: f.c.config.profileId,
+      state: 'staged',
+      kind: 'upload',
+      groupId: '123',
+      attachmentKey: f.item.key,
+      ...fields,
+    };
+    await writeFile(path.join(f.root, 'group-cloud-sync/state.json'), JSON.stringify(f.c.state));
+    await assert.rejects(start(f.h), /invalid_state/);
+    assert.equal(f.calls(), 0);
+  }
+});
+
+test('a cancelled upload cannot resume through opening, sync isolation, account switches or retry', async () => {
+  const f = await p3Harness();
+  await writeFile(f.file, f.bytes);
+  await f.c.initialize();
+  await f.c.reconcile();
+  const key = identityKey(f.c.identity(f.item));
+  await f.c.cancelTask(f.item);
+  const record = { ...f.c.state.tasks[key] };
+  f.c.transport.manifest = async () => {
+    throw new GateError('not_published');
+  };
+  await assert.rejects(f.c.ensure(f.item), /not_published/);
+  f.z.Prefs.set('sync.storage.groups.enabled', true);
+  await f.c.confirmIsolation();
+  f.setUser('20');
+  await (f.c as any).runQueue();
+  f.setUser('10');
+  await f.c.retryPending();
+  await (f.c as any).runQueue();
+  await assert.rejects(f.c.publish(f.item), /task_cancelled/);
+  assert.deepEqual(f.c.state.tasks[key], record);
+  assert.equal(f.calls(), 0);
+  await f.c.stop();
+});
+test('a scope change cannot process a queued task from another namespace or removed group', async () => {
+  const f = await p3Harness();
+  f.c.config.autoUpload = false;
+  const original = { ...f.c.identity(f.item), storageNamespace: 'previous-deployment' };
+  for (const i of [original, { ...f.c.identity(f.item), groupId: '999' }])
+    f.c.state.tasks[identityKey(i)] = {
+      operationId: randomUUID(),
+      userId: '10',
+      profileId: f.c.config.profileId,
+      groupId: i.groupId,
+      attachmentKey: i.attachmentKey,
+      kind: 'upload',
+      state: 'waiting_metadata',
+      attempts: 3,
+    };
+  const before = JSON.stringify(f.c.state.tasks);
+  await f.c.initialize();
+  await f.c.retryPending();
+  await (f.c as any).runQueue();
+  assert.equal(JSON.stringify(f.c.state.tasks), before);
+  assert.equal(f.calls(), 0);
+  await f.c.stop();
+});
+test('inactive maintenance does not rewrite the state file or rescan for annotation events', async () => {
+  const f = await p3Harness();
+  let writes = 0,
+    observer: any;
+  const write = f.h.IOUtils.writeUTF8;
+  f.h.IOUtils.writeUTF8 = async (...args: any[]) => {
+    writes++;
+    return write(...args);
+  };
+  f.z.Notifier.registerObserver = (o: any) => {
+    observer = o;
+    return 1;
+  };
+  f.z.Items.get = () => ({ isAnnotation: () => true });
+  await f.c.initialize();
+  await f.c.reconcile();
+  const stamp = (f.c as any).lastReconcile;
+  for (let i = 0; i < 20; i++) {
+    observer.notify('modify', 'item', [101]);
+    observer.notify('refresh', 'item', [102]);
+  }
+  assert.equal((f.c as any).lastReconcile, stamp);
+  await f.c.reconcile();
+  assert.equal(writes, 1);
+  await writeFile(f.file, f.bytes);
+  await f.c.reconcile();
+  assert.equal(writes, 2);
+  await f.c.reconcile();
+  assert.equal(writes, 2);
+  await f.c.stop();
+});
+test('opening an unpublished file in manual mode cannot schedule or send an upload', async () => {
+  const f = await p3Harness();
+  f.c.config.autoUpload = false;
+  await writeFile(f.file, f.bytes);
+  let writes = 0;
+  f.c.transport.manifest = async () => {
+    throw new GateError('not_published');
+  };
+  f.c.transport.publish = async () => {
+    writes++;
+    return f.manifest;
+  };
+  await f.c.initialize();
+  await assert.rejects(f.c.ensure(f.item), /not_published/);
+  await f.c.retryPending();
+  await (f.c as any).runQueue();
+  assert.equal(writes, 0);
+  assert.equal(Object.values(f.c.state.tasks)[0].kind, 'download');
+  await f.c.stop();
+});
+test('a failed open retains an existing upload intent, and reopening verified cache causes no write', async () => {
+  const f = await p3Harness();
+  await writeFile(f.file, f.bytes);
+  await f.c.initialize();
+  await f.c.reconcile();
+  const task = Object.values(f.c.state.tasks)[0];
+  const get = f.c.transport.manifest;
+  f.c.transport.manifest = async () => {
+    throw new GateError('transport_failed');
+  };
+  await assert.rejects(f.c.ensure(f.item), /transport_failed/);
+  assert.equal(task.kind, 'upload');
+  f.c.transport.manifest = get;
+  await f.c.retryPending();
+  await (f.c as any).runQueue();
+  assert.equal(task.state, 'ready');
+  f.h.IOUtils.writeUTF8 = () => {
+    throw Error('unexpected cache write');
+  };
+  await f.c.ensure(f.item);
+  await f.c.ensure(f.item);
+  await f.c.stop();
+});
+test('parent changed during snapshot, or permission lost before actual network send, prevents publication', async () => {
+  for (const event of ['reparent', 'permission']) {
+    const f = await p3Harness();
+    await writeFile(f.file, f.bytes);
+    f.c.transport.manifest = async () => {
+      throw new GateError('not_published');
+    };
+    let sent = false;
+    const copy = f.h.IOUtils.copy;
+    f.h.IOUtils.copy = async (...args: any[]) => {
+      await copy(...args);
+      if (event === 'reparent') f.item.parentItem = { key: 'PARENT01' };
+    };
+    f.c.transport.publish = async (_i, _path, _m, _id, beforeSend) => {
+      f.item.library.filesEditable = false;
+      beforeSend?.();
+      sent = true;
+      return f.manifest;
+    };
+    await assert.rejects(f.c.publish(f.item), event === 'reparent' ? /parent_changed/ : /permission_denied/);
+    assert.equal(sent, false);
+    await f.c.stop();
+  }
+});
+test('a missing bound snapshot does not silently rebind changed original bytes', async () => {
+  const f = await p3Harness();
+  await writeFile(f.file, f.bytes);
+  await f.c.reconcile();
+  const task = Object.values(f.c.state.tasks)[0];
+  task.snapshot = path.join(f.root, 'group-cloud-sync', 'staging', task.operationId + '.pdf');
+  task.parentItemKey = null;
+  f.c.transport.manifest = async () => {
+    throw new GateError('not_published');
+  };
+  await assert.rejects(f.c.publish(f.item), /snapshot_missing/);
+  assert.equal(task.state, 'blocked');
+  assert.equal(f.calls(), 0);
+  await f.c.stop();
+});
+test('different groups never inherit a single-group legacy baseline', async () => {
+  const f = await p3Harness();
+  await writeFile(f.file, f.bytes);
+  f.c.config.groupIds.push('456');
+  f.c.config.standardHashes[f.item.key] = f.manifest.sha256;
+  f.c.transport.manifest = async () => {
+    throw new GateError('not_published');
+  };
+  f.c.transport.metadata = async () => ({
+    key: f.item.key,
+    version: 1,
+    parentItemKey: null,
+    hasOfficialFile: true,
+  });
+  await assert.rejects(f.c.publish(f.item), /legacy_requires_consensus/);
+  assert.equal(f.calls(), 0);
+  f.c.config.standardHashes['123/' + f.item.key] = f.manifest.sha256;
+  await f.c.publish(f.item);
+  assert.equal(f.calls(), 1);
+  await f.c.stop();
+});
+test('service session rotation is scoped to the same user, namespace and verified predecessor', async (t) => {
+  const f = await p3Harness();
+  const profile = path.join(f.root, 'profile');
+  await mkdir(profile);
+  f.z.Profile = { dir: profile };
+  const configFile = path.join(profile, 'group-cloud-sync.json');
+  await writeFile(configFile, JSON.stringify(f.c.config));
+  f.h.IOUtils.readJSON = async (p: string) => JSON.parse(await readFile(p, 'utf8'));
+  f.h.IOUtils.setPermissions = async () => {};
+  f.h.IOUtils.move = async (from: string, to: string) => {
+    await (await import('node:fs/promises')).rename(from, to);
+  };
+  f.h.Components = {
+    interfaces: { nsICryptoHash: {} },
+    classes: {
+      '@mozilla.org/security/hash;1': {
+        createInstance: () => {
+          const hash = createHash('sha256');
+          return {
+            init() {},
+            update(b: Uint8Array) {
+              hash.update(b);
+            },
+            finish() {
+              return hash.digest('latin1');
+            },
+          };
+        },
+      },
+    },
+  };
+  const { Transport } = await import('../plugin/src/transport.ts');
+  let previousHash = 'f'.repeat(64);
+  t.mock.method(
+    Transport.prototype,
+    'validateConnection',
+    async function (this: InstanceType<typeof Transport>) {
+      this.session = { groups: [{ groupId: '123', write: true }], previousTokenSha256: previousHash };
+    },
+  );
+  await writeFile(f.file, f.bytes);
+  await f.c.initialize();
+  await f.c.reconcile();
+  const task = Object.values(f.c.state.tasks)[0];
+  task.state = 'needs_auth';
+  task.error = 'needs_auth';
+  const bound = { ...task };
+  const next = { ...f.c.config, sessionToken: 'c'.repeat(64) };
+  await assert.rejects(f.c.saveConnection(next, true), /renewal_not_verified/);
+  await assert.rejects(f.c.saveConnection({ ...next, groupIds: ['456'] }, true), /invalid_config/);
+  await assert.rejects(
+    f.c.saveConnection({ ...next, storageNamespace: 'new-namespace' }),
+    /namespace_change/,
+  );
+  previousHash = createHash('sha256').update(f.c.config.sessionToken).digest('hex');
+  const move = f.h.IOUtils.move;
+  f.h.IOUtils.move = async () => {
+    throw Error('rename failed');
+  };
+  await assert.rejects(f.c.saveConnection(next, true), /rename failed/);
+  assert.equal(JSON.parse(await readFile(configFile, 'utf8')).sessionToken, f.c.config.sessionToken);
+  assert.equal((f.c as any).running, true);
+  assert.equal((f.c as any).restartRequired, false);
+  f.h.IOUtils.move = move;
+  await f.c.saveConnection(next, true);
+  assert.equal(JSON.parse(await readFile(configFile, 'utf8')).sessionToken, next.sessionToken);
+  assert.deepEqual(task, bound);
+  assert.ok(f.c.statusText().includes('待重启'));
+  assert.ok(!f.c.statusText().includes(next.sessionToken));
+  await assert.rejects(f.z.PDFWorker.rotatePages(1, [0], 90), /immutable_pdf/);
+  await f.c.stop();
+});
+
+test('moving an already published attachment with its retained snapshot never republishes', async () => {
+  const f = await p3Harness();
+  await writeFile(f.file, f.bytes);
+  f.c.transport.manifest = async () => {
+    throw new GateError('not_published');
+  };
+  await f.c.publish(f.item);
+  const task = Object.values(f.c.state.tasks)[0];
+  assert.ok(task.snapshot);
+  assert.equal(task.parentItemKey, null);
+  f.item.parentItem = { key: 'PARENT01' };
+  await f.c.publish(f.item);
+  assert.equal(f.calls(), 1);
+  assert.equal(task.state, 'ready');
+  await f.c.stop();
+});
+test('a transient failure on the first open cannot strand a resident PDF behind a download', async () => {
+  const f = await p3Harness();
+  await writeFile(f.file, f.bytes);
+  f.c.transport.manifest = async () => {
+    throw new GateError('transport_failed');
+  };
+  await assert.rejects(f.c.ensure(f.item), /transport_failed/);
+  await f.c.reconcile();
+  assert.equal(Object.values(f.c.state.tasks)[0].kind, 'upload');
+  f.c.transport.manifest = async () => {
+    throw new GateError('not_published');
+  };
+  await (f.c as any).runQueue();
+  assert.equal(f.calls(), 1);
+  await f.c.stop();
+});
+test('manual publication converts a failed read to an upload with one retry operation', async () => {
+  const f = await p3Harness();
+  f.c.config.autoUpload = false;
+  await writeFile(f.file, f.bytes);
+  f.c.transport.manifest = async () => {
+    throw new GateError('not_published');
+  };
+  await assert.rejects(f.c.ensure(f.item), /not_published/);
+  const task = Object.values(f.c.state.tasks)[0],
+    op = task.operationId;
+  const send = f.c.transport.publish;
+  f.c.transport.publish = async () => {
+    throw new GateError('transport_failed');
+  };
+  await assert.rejects(f.c.publish(f.item), /transport_failed/);
+  assert.equal(task.kind, 'upload');
+  assert.equal(task.operationId, op);
+  f.c.transport.publish = send;
+  await f.c.retryPending();
+  await (f.c as any).runQueue();
+  assert.equal(task.state, 'ready');
+  assert.equal(f.calls(), 1);
+  await f.c.stop();
+});
+test('reopening during interruption cannot clear a blocked or unauthorised upload', async () => {
+  for (const state of ['needs_auth', 'blocked'] as const) {
+    const f = await p3Harness();
+    await writeFile(f.file, f.bytes);
+    await f.c.reconcile();
+    const task = Object.values(f.c.state.tasks)[0];
+    task.state = state;
+    const before = { ...task };
+    f.c.transport.manifest = async () => {
+      throw new GateError('transport_failed');
+    };
+    await assert.rejects(f.c.ensure(f.item), /transport_failed/);
+    await (f.c as any).runQueue();
+    assert.deepEqual(task, before);
+    assert.equal(f.calls(), 0);
+    await f.c.stop();
+  }
+});
+test('10,000 settled attachments: idle reconciliation needs zero file probes, state writes or transfers', async (t) => {
+  const f = await p3Harness();
+  const items = new Map<string, any>();
+  for (let n = 0; n < 10000; n++) {
+    const item = { ...f.item, key: 'A' + String(n).padStart(7, '0'), id: n + 1 };
+    items.set(item.key, item);
+    const id = f.c.identity(item),
+      key = identityKey(id);
+    f.c.state.manifests[key] = { ...f.manifest, ...id };
+    f.c.state.tasks[key] = {
+      operationId: randomUUID(),
+      userId: f.c.state.userId,
+      profileId: f.c.config.profileId,
+      state: 'ready',
+      kind: 'upload',
+      attachmentKey: item.key,
+      groupId: '123',
+    };
+  }
+  f.z.Items.getByLibraryAndKeyAsync = async (_: number, key: string) => items.get(key);
+  f.z.Items.getAll = async () => items.values();
+  let probes = 0,
+    writes = 0,
+    network = 0;
+  f.h.IOUtils.exists = async () => {
+    probes++;
+    return true;
+  };
+  f.h.IOUtils.writeUTF8 = async () => {
+    writes++;
+  };
+  f.c.transport.manifest = async () => {
+    network++;
+    return f.manifest;
+  };
+  const start = performance.now();
+  await f.c.reconcile();
+  await (f.c as any).runQueue();
+  assert.equal(probes, 0);
+  assert.equal(writes, 0);
+  assert.equal(network, 0);
+  assert.equal(f.calls(), 0);
+  t.diagnostic(
+    '10k synthetic settled records, one reconciliation plus idle run: ' +
+      Math.round(performance.now() - start) +
+      ' ms, zero I/O',
+  );
+  await f.c.stop();
+});
+
+test('idle timers sleep until the next scan, while notifications during a scan are never lost', async () => {
+  const f = await p3Harness();
+  let observer: any;
+  f.z.Notifier.registerObserver = (o: any) => {
+    observer = o;
+    return 1;
+  };
+  await f.c.initialize();
+  await f.c.reconcile();
+  const c: any = f.c;
+  assert.equal(c.nextQueueDelay(c.lastReconcile), 120000);
+  await writeFile(f.file, f.bytes);
+  const all = f.z.Items.getAll;
+  f.z.Items.getAll = async () => {
+    observer.notify('add', 'item', [f.item.id]);
+    return [];
+  };
+  await f.c.reconcile();
+  assert.equal(c.lastReconcile, 0);
+  assert.equal(c.nextQueueDelay(), 1000);
+  f.z.Items.getAll = all;
+  await f.c.reconcile();
+  const task = Object.values(f.c.state.tasks)[0];
+  task.state = 'retry_wait';
+  task.nextAttemptAt = c.lastReconcile + 23500;
+  assert.equal(c.nextQueueDelay(c.lastReconcile), 23500);
+  await f.c.stop();
+});
+
+test('cold-start retry loads the attachment and its parent asynchronously without selecting the group', async () => {
+  const f = await p3Harness();
+  f.c.config.autoUpload = false;
+  f.c.transport.manifest = async () => {
+    throw new GateError('transport_failed');
+  };
+  await assert.rejects(f.c.ensure(f.item), /transport_failed/);
+  const task = Object.values(f.c.state.tasks)[0],
+    op = task.operationId;
+  let loaded = false,
+    loads = 0;
+  const parent = { key: 'PARENT01', deleted: false };
+  f.item.parentItemID = 22;
+  Object.defineProperty(f.item, 'parentItem', {
+    get() {
+      if (!loaded) throw Error('parent not in cache');
+      return parent;
+    },
+  });
+  f.z.Items.getByLibraryAndKey = () => {
+    throw Error('synchronous lookup');
+  };
+  f.z.Items.getByLibraryAndKeyAsync = async () => {
+    loads++;
+    return f.item;
+  };
+  f.z.Items.getAsync = async (id: number) => {
+    assert.equal(id, 22);
+    loaded = true;
+    return parent;
+  };
+  f.c.transport.manifest = async () => ({ ...f.manifest, parentItemKey: parent.key });
+  task.nextAttemptAt = 0;
+  await (f.c as any).runQueue();
+  assert.ok(loaded && loads > 0);
+  assert.equal(task.state, 'ready');
+  assert.equal(task.operationId, op);
+  assert.deepEqual(await readFile(f.file), f.bytes);
+  await f.c.stop();
+});
+test('asynchronous item load cannot revive a cancelled task or send for a switched account', async () => {
+  for (const event of ['cancel', 'switch']) {
+    const f = await p3Harness();
+    await writeFile(f.file, f.bytes);
+    await f.c.reconcile();
+    const task = Object.values(f.c.state.tasks)[0];
+    f.z.Items.getByLibraryAndKeyAsync = async () => {
+      if (event === 'cancel') await f.c.cancelTask(f.item);
+      else f.setUser('20');
+      return f.item;
+    };
+    if (event === 'switch') await assert.rejects((f.c as any).runQueue(), /account_changed/);
+    else {
+      await (f.c as any).runQueue();
+      assert.equal(task.state, 'cancelled');
+    }
+    assert.equal(f.calls(), 0);
+    assert.equal(task.userId, '10');
+    await f.c.stop();
+  }
+});
+
+test('publication hints do not prefetch, can skip one lookup and are promoted only after verification',async()=>{
+  const f=await p3Harness();
+  const cursor='a'.repeat(24)+'.1';
+  (f.c.transport as any).changes=async()=>({entries:[f.manifest],more:false,cursor});
+  let probes=0;
+  f.c.transport.manifest=async()=>{probes++;return f.manifest};
+  await (f.c as any).refreshIndex();
+  const key=identityKey(f.c.identity(f.item));
+  assert.equal(f.calls(),0);
+  assert.equal(f.c.state.hints?.[key]?.sha256,f.manifest.sha256);
+  assert.equal(f.c.state.manifests[key],undefined);
+  assert.equal(f.c.state.publicationCursors?.['test-space/123'],cursor);
+  await f.c.ensure(f.item);
+  assert.equal(f.calls(),1);
+  assert.equal(probes,0);
+  assert.equal(f.c.state.hints?.[key],undefined);
+  assert.equal(Object.keys(f.c.state.manifests).length,1);
+  await f.c.ensure(f.item);
+  assert.equal(f.calls(),1);
+  await f.c.stop();
+});
+test('an offline index failure leaves the on-demand path available',async()=>{
+  const f=await p3Harness();
+  (f.c.transport as any).changes=async()=>{throw new GateError('transport_failed')};
+  await (f.c as any).refreshIndex();
+  assert.equal(f.c.state.publicationCursors,undefined);
+  await f.c.ensure(f.item);
+  assert.equal(f.calls(),1);
+  await f.c.stop();
+});
+test('account switch or pause during index fetch discards the page',async()=>{
+  for(const event of ['switch','pause']){
+    const f=await p3Harness();
+    (f.c.transport as any).changes=async()=>{
+      if(event==='switch')f.setUser('20');else f.c.state.paused=true;
+      return {entries:[f.manifest],more:false,cursor:'b'.repeat(24)+'.1'};
+    };
+    await (f.c as any).refreshIndex();
+    assert.equal(f.c.state.hints,undefined);
+    assert.equal(f.c.state.publicationCursors,undefined);
+    await f.c.stop();
+  }
+});
+test('a rejected transfer does not promote an index hint to a local file grant',async()=>{
+  const f=await p3Harness();
+  const key=identityKey(f.c.identity(f.item));
+  f.c.state.hints={[key]:f.manifest};
+  f.c.transport.download=async()=>{throw new GateError('permission_denied')};
+  await assert.rejects(f.c.ensure(f.item),/permission_denied/);
+  assert.equal(f.c.state.manifests[key],undefined);
+  assert.equal(f.moves(),0);
+  await f.c.stop();
+});

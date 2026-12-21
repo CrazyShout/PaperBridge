@@ -1,0 +1,45 @@
+name: PaperBridge checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  local-release:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm run release:local
+      - name: Rebuild desktop packages from the exported source
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./package.json").version')
+          out="$RUNNER_TEMP/paperbridge-source"
+          mkdir "$out"
+          unzip -q "dist/PaperBridge-source-$version.zip" -d "$out"
+          cd "$out/PaperBridge"
+          npm ci --ignore-scripts
+          npm run build
+          npm run package:onedrive
+          npm run package:webdav
+          npm run package:macos
+          npm run package:windows
+          python3 -B scripts/verify_release.py --bundles-only
+          cmp "dist/PaperBridge-$version.xpi" "$GITHUB_WORKSPACE/dist/PaperBridge-$version.xpi"
+          cmp "dist/PaperBridge-OneDrive-$version.zip" "$GITHUB_WORKSPACE/dist/PaperBridge-OneDrive-$version.zip"
+          cmp "dist/PaperBridge-WebDAV-$version.zip" "$GITHUB_WORKSPACE/dist/PaperBridge-WebDAV-$version.zip"
+          cmp "dist/PaperBridge-macOS-$version.zip" "$GITHUB_WORKSPACE/dist/PaperBridge-macOS-$version.zip"
+          cmp "dist/PaperBridge-Windows-$version.zip" "$GITHUB_WORKSPACE/dist/PaperBridge-Windows-$version.zip"

@@ -1,0 +1,35 @@
+# Security and private reports
+
+This development build is intended for dedicated private groups with a trusted host operator. The plugin uses privileged Zotero interfaces. Verify the package and exact runtime build. Keep a separate profile and a private operating-system account.
+
+## Single-device invitations
+
+An unclaimed `.paperbridge` file is a bearer credential. Its recipient can see the destination address, ports and restricted username. Never attach an invitation or a filled-in configuration to a public report. It carries a temporary SSH key, a one-time code and the host key to trust. Deliver it confidentially over an authenticated channel and verify the sender. A substituted file can select a different host. A person who obtains the file first can enroll a device. This flow has no independent OAuth proof of the recipient's identity. The desktop checks its signed-in Zotero user ID. The server checks the named member and group policy using the enrolled sponsor. Restrict deployments to trusted groups and trusted local user accounts.
+
+Protect the profile and its device key and bearer. They are local files, not hardware-bound secrets. A copied profile can impersonate that device. Restrict the dedicated SSH account to the one loopback listener, deny shells and all other forwarding, and test the effective server configuration. The numeric HTTP Host is a routing check. Access requires the service credential. A malicious local process is outside the trust model.
+
+Revoke a misplaced invitation or device with `withdraw`. Preserve only its ID for revocation. This prevents subsequent authenticated requests, but cannot retract bytes already delivered or necessarily stop an in-progress stream. Read admission can cache group checks for up to 60 seconds. The server rechecks authorization before delivering cloud content and committing a new file. A restored backup disables all invitations and devices. See [operator setup](service/README.md#member-invitations).
+
+## Sponsored renewal and temporary files
+
+An operator can authorize periodic revalidation of an existing dedicated administrator enrollment. Successful checks extend only the sponsorship used by invitation devices. The original API key remains subject to Zotero revocation. No invitation device can trigger a renewal over HTTP. Backup restoration clears sponsorship and disables prior devices. A stolen device still needs explicit withdrawal. Unlinked temporary files can occupy disk and OS page cache until eviction. Use private storage and protect the host. Do not rely on removing a cloud object to revoke access to an already verified copy.
+
+## Direct OneDrive pilot
+
+Use only a private, verified per-attachment pin file. Membership of the cloud folder is independent of the Zotero group. Revoke both grants. The delegated Microsoft permission can cover files outside that folder. The login manager holds the refresh credential for one profile. A compromised profile or a malicious extension could use that authority. Treat device codes, invitations, signed URLs and application storage as confidential. Check that you trust the application registration before granting consent. See [direct pilot boundaries](docs/onedrive.md).
+
+## Service trust boundaries
+
+- The desktop stores its bearer in a local profile file. It is a secret. The service holds encrypted upstream keys and the decryption key on the same trusted host. Protect the operating-system account, disk and backups. Anyone who can read both the key file and database may recover those dedicated keys.
+- The service and OpenList see unencrypted PDF content. The storage provider sees content and object identifiers. The design does not provide end-to-end encryption or digital signatures for the PDFs. SHA-256 checks content against the trusted manifest.
+- Official data sync carries bibliographic data, annotations and notes. Review any full-text sync settings before using sensitive material. Consult [Zotero sync documentation](https://www.zotero.org/support/sync). Use only files the group is permitted to share.
+- A public provider authorization or renewal service may process a provider refresh token. Review the configured driver and consent to that trust relationship separately. Use only one owner for rotating credentials.
+- Keep both servers on loopback. Use SSH or another independently secured transport to the trusted host. A local malicious process or a substitute loopback listener is outside the protection of plain HTTP. Never expose OpenList management ports or the manifest listener to the public internet.
+- Revocation limits future authorized transfers. It cannot erase cached, exported, staged or backed-up copies. A host loss requires a separate recovery plan. The desktop guards apply only while enabled on a supported build. They cannot stop external software from modifying files.
+- Provider access logs may contain signed proxy URLs. Keep logs private and short-lived. Share only redacted counts, error categories and reproduction steps.
+
+## Reporting
+
+Use a private channel to the operator or maintainer. Include the PaperBridge version, platform, Zotero version and BuildID, the affected operation, expected result and a minimal reproduction using synthetic files. Exclude personal names, group IDs, paths, bearer tokens, keys, authorization pages, signed links, databases and PDF content. If an upstream key may have leaked, revoke it in the appropriate account, stop affected grants and check access history. See [recovery](docs/operations.md).
+
+Do not post sensitive material to a public issue. An independently verified security review and authenticated production rollout are still pending.

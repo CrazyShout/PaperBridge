@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "profileId": "GENERATED_BY_PROVISIONING_SCRIPT",
+  "dataDir": "/absolute/path/to/isolated/data",
+  "storageNamespace": "paperbridge-test",
+  "groupIds": ["<private group ID>"],
+  "endpoint": "http://127.0.0.1:28475/",
+  "sessionToken": "<private session token>",
+  "maxBytes": 67108864,
+  "standardHashes": {},
+  "expectedUserId": "ZOTERO_USER_ID_VERIFIED_BY_SERVICE",
+  "autoUpload": false
+}

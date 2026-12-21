@@ -1,0 +1,1519 @@
+import { assertSupportedBuild } from './compatibility.ts';
+import {
+  GateError,
+  ORIGIN,
+  assertBinding,
+  identityKey,
+  sameContent,
+  type Identity,
+  type Manifest,
+} from '../../shared/model.ts';
+import { describeError, queueSummary } from './status.ts';
+import { Activity, type TransferProgress } from './activity.ts';
+import { Transfers } from './transfers.ts';
+import { Files } from './files.ts';
+import { Patches } from './patches.ts';
+import { ZoteroGuards } from './guards.ts';
+import { Transport } from './transport.ts';
+import { CLIDrive } from './cli-drive.ts';
+import { DirectStorage } from './direct-storage.ts';
+import { Nutstore } from './nutstore.ts';
+import { OneDrive } from './onedrive.ts';
+import type { Config, Host } from './host.ts';
+import { automatic, failed, due, ready, type Task } from './queue.ts';
+
+import { currentTask, tokenDigest, validateConfig, validateState, type State } from './state.ts';
+
+export class Controller {
+  private guards = new ZoteroGuards(this);
+  get isRunning() {
+    return this.running;
+  }
+  guardReader(reader: any) {
+    this.guards.guardReader(reader);
+  }
+  readonly files: Files;
+  readonly transport: Transport | DirectStorage;
+  private get direct() {return this.config.webDAV ?? this.config.oneDrive;}
+  private get modeName() {return this.config.webDAV ? 'webdav' as const : this.config.oneDrive?.cliFolder ? 'rclone' as const : !!this.config.oneDrive;}
+  private windows = new Map<any, Patches>();
+  private statePath: string;
+  private stateDir: string;
+  private saveChain: Promise<unknown> = Promise.resolve();
+  private transfers = new Transfers();
+  private activity: Activity;
+  private observer: any;
+  private notifierId: any;
+  private queueTimer?: ReturnType<typeof setTimeout>;
+  private queueBusy = false;
+  private nextWakeAt = Infinity;
+  private queueError?: string;
+  private indexAt = 0;
+  private indexMessage = '';
+  private indexGroup = 0;
+  private indexAdded = 0;
+  private restartRequired = false;
+  private activeTasks() {
+    return Object.entries(this.state.tasks)
+      .filter(([key, task]) => currentTask(key, task, this.config, this.state.userId))
+      .map(([, t]) => t);
+  }
+  private sameAccount() {
+    return this.userId() === this.state.userId && this.userId() === this.config.expectedUserId;
+  }
+  private lastReconcile = 0;
+  private dirtyGeneration = 0;
+  private queueClosing = false;
+  private queueRun: Promise<void> = Promise.resolve();
+  private running = true;
+  state: State;
+  constructor(
+    readonly h: Host,
+    readonly config: Config,
+    state: State,
+  ) {
+    this.activity = new Activity(h, () => this.refreshStatus());
+    this.files = new Files(h, config.maxBytes);
+    this.transport = config.webDAV ? new Nutstore(h,config) : config.oneDrive?.cliFolder ? new CLIDrive(h, config)
+      : config.oneDrive ? new OneDrive(h, config) : new Transport(h, config);
+    this.stateDir = h.PathUtils.join(config.dataDir, 'group-cloud-sync');
+    this.statePath = h.PathUtils.join(this.stateDir, 'state.json');
+    this.state = state;
+  }
+  userId() {
+    return String(this.h.Zotero.Users.getCurrentUserID() || '');
+  }
+  identity(item: any): Identity {
+    return {
+      storageNamespace: this.config.storageNamespace,
+      groupId: String(this.h.Zotero.Groups.getGroupIDFromLibraryID(item.libraryID)),
+      attachmentKey: item.key,
+    };
+  }
+  managed(item: any): boolean {
+    return (
+      !!item?.isPDFAttachment?.() &&
+      item.isStoredFileAttachment() &&
+      item.library?.libraryType === 'group' &&
+      (!this.direct || Object.hasOwn(this.direct.papers, item.key)) &&
+      this.config.groupIds.includes(String(this.h.Zotero.Groups.getGroupIDFromLibraryID(item.libraryID)))
+    );
+  }
+  private live(item: any) {
+    const z = this.h.Zotero;
+    if (!this.running) throw new GateError('plugin_stopped');
+    if (!item || item.deleted || item.parentItem?.deleted || !z.Items.exists(item.id))
+      throw new GateError('attachment_deleted');
+    if (!this.managed(item)) throw new GateError('group_removed');
+    if (this.userId() !== this.state.userId || this.userId() !== this.config.expectedUserId)
+      throw new GateError('account_changed');
+    if (z.Prefs.get('sync.storage.groups.enabled') !== false) throw new GateError('isolation_broken');
+  }
+  writable(item: any) {
+    this.live(item);
+    if (this.restartRequired) throw new GateError('restart_required');
+    if (this.state.isolationFault) throw new GateError('isolation_broken');
+    if (!item.library.editable || !item.library.filesEditable) throw new GateError('permission_denied');
+  }
+  save() {
+    const payload = JSON.stringify(this.state);
+    this.saveChain = this.saveChain
+      .catch(() => {})
+      .then(() =>
+        this.h.IOUtils.writeUTF8(this.statePath, payload, {
+          tmpPath: this.statePath + '.tmp',
+          backupFile: this.statePath + '.bak',
+        }),
+      );
+    this.refreshStatus();
+    return this.saveChain;
+  }
+  async initialize() {
+    const { Zotero: z, Services: s, IOUtils: io } = this.h;
+    // Close a detected native-transfer gap synchronously before any asynchronous setup.
+    if (z.Prefs.get('sync.storage.groups.enabled') !== false) {
+      this.state.isolationFault = true;
+      z.Prefs.set('sync.storage.groups.enabled', false);
+      s.prefs.savePrefFile(null);
+    }
+    await io.makeDirectory(this.stateDir, { ignoreExisting: true, permissions: 0o700 });
+    await this.files.noLinks(this.stateDir, this.config.dataDir);
+    await this.save();
+    // Persistence is established by profile provisioning, never restored on uninstall.
+    this.observer = {
+      observe: () => {
+        if (z.Prefs.get('sync.storage.groups.enabled') !== false) {
+          this.state.isolationFault = true;
+          this.transport.abortActive();
+          z.Prefs.set('sync.storage.groups.enabled', false);
+          s.prefs.savePrefFile(null);
+          this.state.tasks &&
+            this.activeTasks().forEach((t) => {
+              if (automatic(t)) {
+                t.state = 'retry_wait';
+                t.error = 'isolation_broken';
+              }
+            });
+          this.save().catch((e) => z.logError(e));
+          this.notifyIsolationFault();
+        }
+      },
+    };
+    s.prefs.addObserver('extensions.zotero.sync.storage.groups.enabled', this.observer);
+    this.guards.install();
+    if (this.state.isolationFault) this.notifyIsolationFault();
+    this.notifierId = z.Notifier.registerObserver(
+      {
+        notify: (event: string, type: string, ids: number[]) => {
+          if (!this.running || this.restartRequired) return;
+          // A refresh or a changed annotation never needs a full group scan.
+          if (type === 'item' && (event === 'refresh' || event === 'redraw')) return;
+          if (
+            type === 'item' &&
+            (event === 'add' || event === 'modify') &&
+            Array.isArray(ids) &&
+            ids.length
+          ) {
+            try {
+              if (
+                ids.every((id) => {
+                  const item = z.Items.get(id);
+                  return (
+                    item &&
+                    (item.isAnnotation?.() || item.isNote?.() || item.library?.libraryType !== 'group')
+                  );
+                })
+              )
+                return;
+            } catch {
+              /* An unloaded item still requires reconciliation. */
+            }
+          }
+          if (['item', 'group'].includes(type)) {
+            this.markDirty();
+            this.wakeQueue(250);
+          }
+        },
+      },
+      ['item', 'group'],
+      'paperbridge',
+    );
+    this.wakeQueue(1000);
+  }
+  private notifyIsolationFault() {
+    for (const win of this.windows.keys()) {
+      win.document.getElementById('zgcs-isolation')?.setAttribute('label', '发布已暂停，请核验文件同步隔离');
+    }
+    const ProgressWindow = this.h.Zotero.ProgressWindow;
+    if (ProgressWindow) {
+      const notice = new ProgressWindow({ closeOnClick: true });
+      notice.changeHeadline('PaperBridge 已暂停发布');
+      notice.addDescription('已关闭意外开启的官方群组文件同步。请在“工具 → PaperBridge”中核验文件同步隔离。');
+      notice.show();
+      notice.startCloseTimer(10000);
+    }
+  }
+  async confirmIsolation() {
+    return this.exclusive(async () => {
+      if (!this.running) throw new GateError('plugin_stopped');
+      if (this.userId() !== this.state.userId || this.userId() !== this.config.expectedUserId)
+        throw new GateError('account_changed');
+      if (this.h.Zotero.Prefs.get('sync.storage.groups.enabled') !== false)
+        throw new GateError('isolation_broken');
+      this.h.Services.prefs.savePrefFile(null);
+      this.state.isolationFault = false;
+      await this.save();
+      this.wakeQueue(0);
+      for (const win of this.windows.keys()) {
+        win.document.getElementById('zgcs-isolation')?.setAttribute('label', '核验文件同步隔离');
+      }
+    });
+  }
+  private async quarantine(item: any, path: string) {
+    const key = identityKey(this.identity(item));
+    for (const reader of this.h.Zotero.Reader._readers) {
+      if (reader.itemID === item.id) {
+        reader._internalReader?.setReadOnly(true);
+        reader.displayError(new GateError('local_content_changed'));
+      }
+    }
+    if (!this.state.conflicts[key]) {
+      const dir = this.h.PathUtils.join(this.stateDir, 'conflicts');
+      await this.h.IOUtils.makeDirectory(dir, { ignoreExisting: true, permissions: 0o700 });
+      await this.files.noLinks(dir, this.config.dataDir);
+      const copy = this.h.PathUtils.join(
+        dir,
+        item.key + '-' + this.h.Services.uuid.generateUUID().toString().slice(1, -1) + '.pdf',
+      );
+      const size = (await this.h.IOUtils.stat(path)).size;
+      if (size > this.config.maxBytes) throw new GateError('conflict_copy_too_large');
+      await this.files.space(dir, size);
+      this.live(item);
+      await this.h.IOUtils.copy(path, copy, { noOverwrite: true });
+      this.live(item);
+      this.state.conflicts[key] = copy;
+      await this.save();
+    }
+  }
+  async verify(item: any) {
+    this.live(item);
+    const key = identityKey(this.identity(item)),
+      manifest = this.state.manifests[key];
+    if (!manifest) throw new GateError('not_published');
+    if (this.state.conflicts[key]) throw new GateError('local_content_changed');
+    const path = await this.files.attachmentPath(item);
+    let actual;
+    try {
+      actual = await this.files.digest(path);
+    } catch (error) {
+      this.live(item);
+      if (error instanceof GateError && error.code === 'pdf_over_limit') throw error;
+      if (await this.h.IOUtils.exists(path)) await this.quarantine(item, path);
+      throw error;
+    }
+    this.live(item);
+    if (!sameContent(actual, manifest)) {
+      await this.quarantine(item, path);
+      throw new GateError('local_content_changed');
+    }
+    this.live(item);
+    return path;
+  }
+  async confirmRestored(item: any) {
+    return this.exclusive(async () => {
+      this.live(item);
+      const key = identityKey(this.identity(item)),
+        manifest = this.state.manifests[key];
+      if (!manifest || !sameContent(await this.files.digest(await this.files.attachmentPath(item)), manifest))
+        throw new GateError('local_content_changed');
+      this.live(item);
+      const task = this.state.tasks[key];
+      if (task?.state === 'conflict' && task.error === 'local_content_changed') ready(task);
+      // Preserve the conflict file. Clear only the flag after exact content restoration.
+      delete this.state.conflicts[key];
+      await this.save();
+      for (const reader of this.h.Zotero.Reader._readers) {
+        if (reader.itemID === item.id) {
+          await reader.reload();
+          reader._internalReader.setReadOnly(reader._isReadOnly());
+        }
+      }
+    });
+  }
+  exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    return this.transfers.exclusive(fn);
+  }
+  async ensure(item: any): Promise<string> {
+    this.live(item);
+    const key = identityKey(this.identity(item));
+    const progress = this.activity.begin(item.key, true);
+    try {
+      return await this.transfers.run('read', key, () => {
+        if (key !== identityKey(this.identity(item))) throw new GateError('invalid_identity');
+        return this.ensureAndRecord(item, progress);
+      });
+    } finally {
+      progress.finish();
+    }
+  }
+  private async ensureAndRecord(item: any, progress: TransferProgress) {
+    let downloaded = false;
+    const operation = async () => {
+      this.live(item);
+      const i = this.identity(item),
+        key = identityKey(i);
+      progress.stage('检查本地');
+      const path = await this.files.attachmentPath(item);
+      // Verified cached data works offline. A conflict is sticky and needs explicit recovery.
+      if (this.state.manifests[key] && (await this.h.IOUtils.exists(path))) return this.verify(item);
+      if (this.restartRequired) throw new GateError('restart_required');
+      if (this.state.conflicts[key]) throw new GateError('local_content_changed');
+      progress.stage('获取清单');
+      // An index hint is never an offline grant. Only use it for a missing file.
+      // A real download verifies a fresh grant and the pinned bytes on both ends.
+      const indexed = this.transport instanceof Transport && !(await this.h.IOUtils.exists(path))
+        ? this.state.manifests[key] ?? this.state.hints?.[key] : undefined;
+      const manifest = indexed ?? (await this.transport.manifest(i));
+      this.live(item);
+      if (this.state.manifests[key] && !sameContent(manifest, this.state.manifests[key]))
+        throw new GateError('content_conflict');
+      if (!indexed) {
+        this.state.manifests[key] = manifest;
+        if (this.state.hints) delete this.state.hints[key];
+        await this.save();
+      }
+      if (await this.h.IOUtils.exists(path)) {
+        if (indexed && !this.state.manifests[key]) throw new GateError('path_changed');
+        return this.verify(item);
+      }
+      if (this.h.Zotero.Reader._readers.some((r: any) => r.itemID === item.id && !r._isUninitialized))
+        throw new GateError('reader_in_use');
+      const dir = this.h.PathUtils.parent(path);
+      await this.h.IOUtils.makeDirectory(dir, { ignoreExisting: true, permissions: 0o700 });
+      await this.files.noLinks(path, this.h.Zotero.getStorageDirectory().path);
+      await this.files.space(dir, manifest.sizeBytes);
+      const temp = this.h.PathUtils.join(
+        dir,
+        '.zgcs-' + this.h.Services.uuid.generateUUID().toString().slice(1, -1) + '.part',
+      );
+      try {
+        progress.stage('等待云端');
+        await this.transport.download(i, manifest, temp, (percent) => progress.stage('接收文件', percent));
+        progress.stage('校验文件');
+        if (!sameContent(await this.files.digest(temp), manifest)) throw new GateError('content_conflict');
+        this.live(item);
+        if (path !== (await this.files.attachmentPath(item))) throw new GateError('path_changed');
+        this.live(item);
+        await this.h.IOUtils.move(temp, path, { noOverwrite: true });
+        if (indexed) {
+          this.state.manifests[key] = manifest;
+          if (this.state.hints) delete this.state.hints[key];
+          await this.save();
+        }
+        downloaded = true;
+        item._updateAttachmentStates(true);
+        await this.h.Zotero.Notifier.trigger('refresh', 'item', [item.id]);
+        return await this.verify(item);
+      } finally {
+        // Only this operation's incomplete download; no existing PDF or cloud object is removed.
+        await this.h.IOUtils.remove(temp, { ignoreAbsent: true });
+      }
+    };
+    try {
+      const path = await operation();
+      this.live(item);
+      const task = this.state.tasks[identityKey(this.identity(item))];
+      if (task && task.state !== 'ready' && task.state !== 'cancelled' && task.state !== 'conflict') {
+        ready(task);
+        await this.save();
+      }
+      if (downloaded) progress.finish(true);
+      return path;
+    } catch (error: any) {
+      if (this.running && !this.restartRequired && this.sameAccount() && this.managed(item)) {
+        const key = identityKey(this.identity(item)),
+          existing = this.state.tasks[key];
+        if (existing && ['conflict', 'cancelled', 'blocked', 'needs_auth'].includes(existing.state))
+          throw error;
+        if (
+          !existing &&
+          !this.state.manifests[key] &&
+          [
+            'not_published',
+            'authorization_backoff',
+            'authorization_unavailable',
+            'transport_failed',
+            'service_busy',
+          ].includes(error?.code) &&
+          this.config.autoUpload
+        ) {
+          const local = await this.files.attachmentPath(item);
+          if (await this.h.IOUtils.exists(local)) {
+            this.markDirty();
+            this.wakeQueue(250);
+            throw error;
+          }
+        }
+        if (!this.sameAccount() || !this.running) throw error;
+        // A failed read never creates an upload. Preserve an existing local
+        // upload's intent until it is committed, including its immutable snapshot.
+        const kind = existing?.kind === 'upload' && !this.state.manifests[key] ? 'upload' : 'download';
+        const task = this.taskFor(item, kind);
+        failed(
+          task,
+          error instanceof GateError ? error.code : 'transport_failed',
+          Date.now(),
+          error?.retryAfterMs,
+        );
+        await this.save();
+        this.wakeQueue();
+      }
+      throw error;
+    }
+  }
+  async publish(item: any) {
+    this.writable(item);
+    const target = identityKey(this.identity(item));
+    const progress = this.activity.begin(item.key, false);
+    return this.transfers.run('write', target, async () => {
+      this.writable(item);
+      if (target !== identityKey(this.identity(item))) throw new GateError('invalid_identity');
+      progress.stage('准备上传');
+      const i = this.identity(item),
+        key = identityKey(i);
+      let task = this.state.tasks[key];
+      if (task?.state === 'cancelled') throw new GateError('task_cancelled');
+      if (this.state.conflicts[key]) throw new GateError('local_content_changed');
+      if (!task)
+        task = this.state.tasks[key] = {
+          operationId: this.h.Services.uuid.generateUUID().toString().slice(1, -1),
+          userId: this.userId(),
+          profileId: this.config.profileId,
+          state: 'waiting_metadata',
+          kind: 'upload',
+          groupId: i.groupId,
+          attachmentKey: i.attachmentKey,
+        };
+      // Explicit publication can follow a failed manual read. The retry
+      // must remain an upload even when the first PUT is interrupted.
+      task.kind = 'upload';
+      task.groupId = i.groupId;
+      task.attachmentKey = i.attachmentKey;
+      await this.save();
+      try {
+        assertBinding(task, this.userId(), this.config.profileId);
+        if (!item.synced || !item.version) throw new GateError('waiting_metadata');
+        this.writable(item);
+        const source = await this.files.attachmentPath(item);
+        const parentAtStart = item.parentItem?.key || null;
+        if (this.state.manifests[key]) {
+          const cached = this.state.manifests[key];
+          await this.verify(item);
+          this.writable(item);
+          ready(task);
+          await this.save();
+          return cached;
+        }
+        const digest = await this.files.digest(source);
+        if (this.direct && !sameContent(digest, this.direct.papers[item.key]))
+          throw new GateError('content_conflict');
+        this.writable(item);
+        let remote: Manifest | undefined;
+        try {
+          remote = await this.transport.manifest(i);
+        } catch (error: any) {
+          if (error.code !== 'not_published') throw error;
+        }
+        this.writable(item);
+        if (remote) {
+          if (!sameContent(digest, remote)) throw new GateError('content_conflict');
+          if (this.transport instanceof DirectStorage) {
+            await this.transport.verifyRemote(i, remote);
+            this.writable(item);
+          }
+          this.state.manifests[key] = remote;
+          if (this.state.hints) delete this.state.hints[key];
+          ready(task);
+          await this.save();
+          await this.verify(item);
+          return remote;
+        }
+        // Parent keys bind an unpublished operation. A later metadata-only
+        // reparent of a published attachment does not change its identity.
+        if (task.snapshot && task.parentItemKey !== undefined && task.parentItemKey !== parentAtStart)
+          throw new GateError('parent_changed');
+        // Direct mode is restricted to approved PDFs and checks the synced local record.
+        // The service adapter additionally checks the upstream record.
+        const metadata = await this.transport.metadata(i);
+        this.writable(item);
+        if (metadata.version > item.version || metadata.parentItemKey !== (item.parentItem?.key || null))
+          throw new GateError('waiting_metadata');
+        const hasLegacyFile = item.attachmentSyncedHash || metadata.hasOfficialFile;
+        const baseline =
+          this.config.standardHashes[i.groupId + '/' + item.key] ??
+          (this.config.groupIds.length === 1 ? this.config.standardHashes[item.key] : undefined);
+        if (hasLegacyFile && baseline !== digest.sha256) throw new GateError('legacy_requires_consensus');
+        const dir = this.h.PathUtils.join(this.stateDir, 'staging');
+        await this.h.IOUtils.makeDirectory(dir, { ignoreExisting: true, permissions: 0o700 });
+        await this.files.noLinks(dir, this.config.dataDir);
+        const snapshot = this.h.PathUtils.join(dir, task.operationId + '.pdf');
+        await this.files.noLinks(snapshot, this.config.dataDir);
+        const existingSnapshot = await this.h.IOUtils.exists(snapshot);
+        if (!existingSnapshot) {
+          if (task.snapshot) throw new GateError('snapshot_missing');
+          await this.files.space(dir, digest.sizeBytes);
+          this.writable(item);
+          await this.h.IOUtils.copy(source, snapshot, { noOverwrite: true });
+        }
+        if (!sameContent(await this.files.digest(snapshot), digest))
+          throw new GateError(existingSnapshot ? 'content_conflict' : 'source_changing');
+        if (!sameContent(await this.files.digest(source), digest)) throw new GateError('source_changing');
+        this.writable(item);
+        if (parentAtStart !== (item.parentItem?.key || null)) throw new GateError('parent_changed');
+        task.snapshot = snapshot;
+        task.parentItemKey = item.parentItem?.key || null;
+        task.state = 'staged';
+        await this.save();
+        const manifest: Manifest = {
+          ...i,
+          ...digest,
+          schemaVersion: 1,
+          zoteroAPIOrigin: ORIGIN,
+          libraryType: 'group',
+          parentItemKey: item.parentItem?.key || null,
+          manifestRevision: 1,
+          contentRevision: 1,
+          status: 'ready',
+          mimeType: 'application/pdf',
+        };
+        this.writable(item);
+        assertBinding(task, this.userId(), this.config.profileId);
+        task.state = 'uploading';
+        delete task.error;
+        delete task.nextAttemptAt;
+        progress.stage('上传并核验');
+        await this.save();
+        const beforeSend = () => {
+          this.writable(item);
+          assertBinding(task, this.userId(), this.config.profileId);
+          if (parentAtStart !== (item.parentItem?.key || null)) throw new GateError('parent_changed');
+          if (!item.synced || !item.version) throw new GateError('waiting_metadata');
+        };
+        beforeSend();
+        const published = await this.transport.publish(i, snapshot, manifest, task.operationId, beforeSend);
+        if (!sameContent(manifest, published) || published.parentItemKey !== parentAtStart)
+          throw new GateError('content_conflict');
+        this.writable(item);
+        assertBinding(task, this.userId(), this.config.profileId);
+        this.state.manifests[key] = published;
+        if (this.state.hints) delete this.state.hints[key];
+        ready(task);
+        await this.save();
+        // Retain staging snapshots for recovery; no automatic cache eviction.
+        await this.verify(item);
+        return published;
+      } catch (error: any) {
+        failed(
+          task,
+          error instanceof GateError ? error.code : 'transport_failed',
+          Date.now(),
+          error?.retryAfterMs,
+        );
+        await this.save();
+        if (task.error === 'pdf_over_limit' && this.queueBusy && this.h.Zotero.ProgressWindow) {
+          const notice = new this.h.Zotero.ProgressWindow({ closeOnClick: true });
+          notice.changeHeadline('PaperBridge · PDF 超过上限');
+          notice.addDescription(describeError(task.error));
+          notice.show();
+          notice.startCloseTimer(15000);
+        }
+        if (automatic(task)) this.wakeQueue(Math.max(1000, (task.nextAttemptAt || 0) - Date.now()));
+        throw error;
+      }
+    }).finally(() => progress.finish());
+  }
+  private taskFor(item: any, kind: 'upload' | 'download'): Task {
+    const identity = this.identity(item),
+      key = identityKey(identity);
+    let task = this.state.tasks[key];
+    if (!task)
+      task = this.state.tasks[key] = {
+        operationId: this.h.Services.uuid.generateUUID().toString().slice(1, -1),
+        userId: this.state.userId,
+        profileId: this.config.profileId,
+        state: 'waiting_metadata',
+      };
+    task.groupId = identity.groupId;
+    task.attachmentKey = identity.attachmentKey;
+    task.kind = kind;
+    return task;
+  }
+  private wakeQueue(delay = 1000) {
+    if (!this.running || this.queueClosing || this.restartRequired) return;
+    const requested = Date.now() + delay;
+    if (this.queueTimer && this.nextWakeAt <= requested) return;
+    this.nextWakeAt = requested;
+    if (this.queueTimer) this.h.clearTimeout(this.queueTimer);
+    this.queueTimer = this.h.setTimeout(() => {
+      this.queueTimer = undefined;
+      this.nextWakeAt = Infinity;
+      if (this.queueBusy || !this.running || this.restartRequired) return;
+      this.queueRun = this.runQueue()
+        .then(() => {
+          if (this.queueError) {
+            this.queueError = undefined;
+            this.refreshStatus();
+          }
+        })
+        .catch((error) => {
+          this.queueError = error instanceof GateError ? error.code : 'queue_failed';
+          this.refreshStatus();
+        })
+        .finally(() => this.wakeQueue(this.nextQueueDelay()));
+    }, delay);
+  }
+  private markDirty() {
+    this.dirtyGeneration++;
+    this.lastReconcile = 0;
+  }
+  private nextQueueDelay(now = Date.now()) {
+    // Item events wake a settled queue immediately. Avoid a full sweep
+    // every few seconds while all files are ready or all tasks need repair.
+    if (this.queueError || !this.sameAccount()) return 15000;
+    if (this.transport instanceof DirectStorage && !this.transport.connected) return 60000;
+    let delay = Math.max(1000, Math.min(120000, this.lastReconcile + 120000 - now));
+    if (this.state.paused || this.state.isolationFault) return delay;
+    if (this.indexAt) delay = Math.min(delay, Math.max(1000, this.indexAt - now));
+    for (const [key, task] of Object.entries(this.state.tasks)) {
+      if (!automatic(task) || !currentTask(key, task, this.config, this.state.userId)) continue;
+      delay = Math.min(delay, Math.max(1000, (task.nextAttemptAt || 0) - now));
+    }
+    return delay;
+  }
+  private async taskItem(task: Task) {
+    const z = this.h.Zotero;
+    const library = z.Groups.getLibraryIDFromGroupID(Number(task.groupId));
+    if (!library) return false;
+    // A registered attachment may not be in the object cache after startup.
+    // Load just the requested item and parent. The parentItem getter is sync.
+    const item = await z.Items.getByLibraryAndKeyAsync(library, task.attachmentKey);
+    if (item && item.parentItemID) {
+      const parent = await z.Items.getAsync(item.parentItemID);
+      if (!parent) return false;
+    }
+    if (!this.running || !this.sameAccount() || this.restartRequired) throw new GateError('account_changed');
+    if (library !== z.Groups.getLibraryIDFromGroupID(Number(task.groupId))) return false;
+    if (item && (item.key !== task.attachmentKey || item.libraryID !== library))
+      throw new GateError('invalid_identity');
+    return item;
+  }
+  async reconcile() {
+    if (!this.running || this.userId() !== this.state.userId || this.userId() !== this.config.expectedUserId)
+      throw new GateError('account_changed');
+    const z = this.h.Zotero;
+    const generation = this.dirtyGeneration;
+    let changed = false;
+    for (const [key, task] of Object.entries(this.state.tasks)) {
+      if (
+        !task.groupId ||
+        !task.attachmentKey ||
+        !currentTask(key, task, this.config, this.state.userId) ||
+        !automatic(task)
+      )
+        continue;
+      const item = await this.taskItem(task);
+      if (this.state.tasks[key] !== task || !automatic(task)) continue;
+      if (!item || item.deleted || item.parentItem?.deleted || !this.managed(item)) {
+        task.state = 'cancelled';
+        task.error = 'attachment_deleted';
+        changed = true;
+      }
+    }
+    if (this.config.autoUpload)
+      for (const groupId of this.config.groupIds) {
+        const library = z.Groups.getLibraryIDFromGroupID(Number(groupId));
+        if (!library) continue;
+        for (const item of await z.Items.getAll(library, false, false, false)) {
+          if (!this.running || !this.sameAccount() || this.restartRequired)
+            throw new GateError('account_changed');
+          if (!this.managed(item) || item.deleted || item.parentItem?.deleted) continue;
+          const key = identityKey(this.identity(item));
+          if (this.state.manifests[key] || this.state.tasks[key]) continue;
+          const file = item.getFilePath();
+          if (file && (await this.h.IOUtils.exists(file))) {
+            if (!this.running || !this.sameAccount() || this.restartRequired)
+              throw new GateError('account_changed');
+            if (!this.state.tasks[key] && !this.state.manifests[key]) {
+              this.taskFor(item, 'upload');
+              changed = true;
+            }
+          }
+        }
+      }
+    if (changed) await this.save();
+    if (generation === this.dirtyGeneration) this.lastReconcile = Date.now();
+  }
+  private async refreshIndex() {
+    if (!(this.transport instanceof Transport) || Date.now() < this.indexAt ||
+        this.state.paused || this.state.isolationFault || this.restartRequired || !this.sameAccount()) return;
+    const groups = this.config.groupIds;
+    const group = groups[this.indexGroup % groups.length];
+    if (!this.h.Zotero.Groups.getLibraryIDFromGroupID(Number(group))) {
+      this.indexGroup = (this.indexGroup + 1) % groups.length;
+      this.indexAt = Date.now() + (this.indexGroup ? 2500 : 30000);
+      return;
+    }
+    const scope = this.config.storageNamespace + '/' + group;
+    const since = this.state.publicationCursors?.[scope] ?? '0';
+    this.indexAt = Date.now() + 120000;
+    try {
+      const page = await this.transport.changes(group, since);
+      if (!page || !this.running || !this.sameAccount() || this.restartRequired ||
+          this.state.paused || this.state.isolationFault || !this.h.Zotero.Groups.getLibraryIDFromGroupID(Number(group))) return;
+      if (page.cursor !== since) {
+        const hints = {...this.state.hints};
+        if (page.cursor.split('.')[0] !== since.split('.')[0]) {
+          for (const [key,m] of Object.entries(hints)) if (m.groupId === group) delete hints[key];
+        }
+        for (const entry of page.entries) {
+          const key = identityKey(entry);
+          const pin = this.state.manifests[key] ?? hints[key];
+          if (pin && !sameContent(pin,entry)) throw new GateError('content_conflict');
+          if (!this.state.manifests[key]) hints[key] = entry;
+        }
+        const keys = Object.keys(hints);
+        for(const key of keys.slice(0, Math.max(0, keys.length - 512))) delete hints[key];
+        this.state.hints = hints;
+        this.state.publicationCursors = {...this.state.publicationCursors, [scope]: page.cursor};
+        await this.save();
+      }
+      this.indexAdded += page.entries.length;
+      this.indexMessage = '附件索引 · 本次收到 ' + this.indexAdded + ' 条 · ' + (page.more ? '正在更新' : '已检查') + ' · 打开时下载';
+      if (!page.more) {
+        this.indexGroup = (this.indexGroup + 1) % groups.length;
+        this.indexAdded = 0;
+      }
+      if (page.more || this.indexGroup) this.indexAt = Date.now() + 2500;
+    } catch (e: any) {
+      // A failed background check must not stop existing transfers or cached opens.
+      this.indexMessage = '附件索引 · ' + describeError(e instanceof GateError ? e.code : 'transport_failed');
+      this.indexAt = Date.now() + Math.max(30000, e?.retryAfterMs || 0);
+    }
+  }
+  private async runQueue() {
+    if (!this.running || this.restartRequired) return;
+    this.queueBusy = true;
+    try {
+      if (this.userId() !== this.state.userId || this.userId() !== this.config.expectedUserId) {
+        this.transport.abortActive();
+        let changed = false;
+        for (const task of this.activeTasks())
+          if (automatic(task) || (task.state === 'needs_auth' && task.error !== 'account_changed')) {
+            changed = true;
+            task.state = 'needs_auth';
+            task.error = 'account_changed';
+          }
+        if (changed) await this.save();
+        return;
+      }
+      if (this.transport instanceof DirectStorage && !this.transport.connected) {
+        try { await this.transport.validateConnection(); }
+        catch (error: any) {
+          if (['drive_unbound', 'needs_auth'].includes(error?.code)) return;
+          throw error;
+        }
+      }
+      await this.refreshIndex();
+      if (!this.running || this.restartRequired || !this.sameAccount()) return;
+      if (Date.now() - this.lastReconcile >= 120000) await this.reconcile();
+      if (this.state.paused || this.state.isolationFault || this.restartRequired) return;
+      for (const task of this.activeTasks()) {
+        if (
+          !this.running ||
+          this.state.paused ||
+          this.state.isolationFault ||
+          this.restartRequired ||
+          !this.sameAccount()
+        )
+          break;
+        if (
+          !task.groupId ||
+          !task.attachmentKey ||
+          !this.config.groupIds.includes(task.groupId) ||
+          !due(task, this.userId(), this.config.profileId)
+        )
+          continue;
+        const key = identityKey({
+          storageNamespace: this.config.storageNamespace,
+          groupId: task.groupId,
+          attachmentKey: task.attachmentKey,
+        });
+        const item = await this.taskItem(task);
+        if (
+          !this.running ||
+          !this.sameAccount() ||
+          this.state.paused ||
+          this.state.isolationFault ||
+          this.restartRequired
+        )
+          break;
+        if (this.state.tasks[key] !== task || !due(task, this.userId(), this.config.profileId)) continue;
+        if (!item || !this.managed(item) || item.deleted || item.parentItem?.deleted) {
+          task.state = 'cancelled';
+          task.error = 'attachment_deleted';
+          await this.save();
+          continue;
+        }
+        const attempts = task.attempts || 0;
+        try {
+          if (task.kind === 'download') await this.ensure(item);
+          else await this.publish(item);
+        } catch (error: any) {
+          if (automatic(task) && (task.attempts || 0) === attempts) {
+            failed(
+              task,
+              error instanceof GateError ? error.code : 'transport_failed',
+              Date.now(),
+              error?.retryAfterMs,
+            );
+            await this.save();
+          }
+        }
+      }
+    } finally {
+      this.queueBusy = false;
+      this.refreshStatus();
+    }
+  }
+  async retryPending() {
+    if (this.userId() !== this.state.userId || this.userId() !== this.config.expectedUserId)
+      throw new GateError('account_changed');
+    if (this.restartRequired) throw new GateError('restart_required');
+    await this.exclusive(async () => {
+      if (!this.running || this.restartRequired) throw new GateError('restart_required');
+      if (!this.sameAccount()) throw new GateError('account_changed');
+      for (const task of this.activeTasks())
+        if (!['ready', 'conflict', 'cancelled'].includes(task.state)) {
+          task.state = 'waiting_metadata';
+          task.nextAttemptAt = 0;
+          task.attempts = 0;
+          delete task.error;
+        }
+      this.markDirty();
+      await this.save();
+    });
+    this.wakeQueue(0);
+  }
+  async togglePaused() {
+    this.state.paused = !this.state.paused;
+    await this.save();
+    if (!this.state.paused) this.wakeQueue(0);
+  }
+  async cancelTask(item: any) {
+    await this.exclusive(async () => {
+      this.live(item);
+      const task = this.state.tasks[identityKey(this.identity(item))];
+      if (task && task.state !== 'ready') {
+        task.state = 'cancelled';
+        task.error = 'cancelled_by_user';
+        await this.save();
+      }
+    });
+  }
+  async restartTask(item: any) {
+    await this.exclusive(async () => {
+      this.writable(item);
+      const key = identityKey(this.identity(item)),
+        old = this.state.tasks[key];
+      if (old?.snapshot) {
+        await this.files.noLinks(old.snapshot, this.config.dataDir);
+        const actual = await this.files.digest(await this.files.attachmentPath(item));
+        if (!sameContent(actual, await this.files.digest(old.snapshot)))
+          throw new GateError('local_content_changed');
+      }
+      this.writable(item);
+      if (old) {
+        (this.state.retiredTasks ||= {})[old.operationId] = { ...old };
+        delete this.state.tasks[key];
+      }
+      this.taskFor(item, 'upload');
+      await this.save();
+    });
+    this.wakeQueue(0);
+  }
+  private statusView() {
+    const expiry = this.transport.session?.expiresAt;
+    const accountOk = this.sameAccount();
+    const mode = !accountOk
+      ? '账号已变更'
+      : this.restartRequired
+        ? '待重启'
+        : this.state.isolationFault
+          ? '文件保护待核验'
+          : this.state.paused
+            ? '自动传输已暂停'
+            : this.queueError
+              ? '队列异常'
+              : this.transport instanceof DirectStorage && !this.transport.connected
+                ? this.config.webDAV ? '待连接坚果云' : '待连接 OneDrive'
+              : expiry && expiry <= Date.now()
+                ? '会话已到期'
+                : this.config.autoUpload ? '自动传输运行中' : '手动发布';
+    const activity = this.activity.describe();
+    const { summary, details, attention, pending } = queueSummary(this.activeTasks(), mode, Date.now(), activity.label, this.modeName);
+    const lines = [
+      summary,
+      this.transport instanceof DirectStorage
+        ? (this.config.webDAV ? '坚果云 WebDAV · ' : 'OneDrive 直连 · ') + this.transport.folderName + ' · 限定 ' + Object.keys(this.direct!.papers).length + ' 份 PDF'
+        : '服务地址  ' + this.config.endpoint,
+      '启用群组  ' + this.config.groupIds.join(', '),
+      (this.config.relay ? '邀请设备 · 自动连接 · ' : '') + '单篇上限 ' + this.config.maxBytes / 1048576 + ' MiB',
+      this.config.autoUpload ? '本地新增 PDF 自动排队发布' : '仅手动发布 PDF，已提交的待办仍会重试',
+    ];
+    if (accountOk && this.indexMessage) lines.push(this.indexMessage);
+    if (accountOk && this.transport instanceof Transport && this.transport.lastServerTiming)
+      lines.push('中转耗时 ' + this.transport.lastServerTiming.replace('admit;dur=', '准入 ').replace(', storage;dur=', ' ms · 云端 ').replace(', recheck;dur=', ' ms · 复核 ') + ' ms');
+    if (accountOk && this.transport instanceof Transport && this.transport.lastCache)
+      lines.push(this.transport.lastCache === 'hit' ? '最近下载 · 中转缓存命中' :
+        this.transport.lastCache === 'shared' ? '最近下载 · 复用已核验的排队文件' : '最近下载 · 从网盘取回');
+    if (accountOk && activity.details.length) lines.push('', ...activity.details, '');
+    if (this.transport instanceof Nutstore) {
+      const {requests,uploaded,readbacks,downloaded} = this.transport.counters;
+      lines.push(this.transport.connected ? '已连接坚果云 WebDAV' : '请通过工具菜单连接坚果云。');
+      if (this.transport.connected) lines.push('账号标识 ' + this.transport.accountTag + ' · 防覆盖 ' + this.transport.strategy);
+      if (this.transport.probes.length) lines.push('请求记录 ' + this.transport.probes.join(' '));
+      if (this.transport.lastMethod) lines.push('最近请求 ' + this.transport.lastMethod + ' ' + this.transport.lastStatus);
+      lines.push('WebDAV 请求 ' + requests + ' · 已发布 ' + uploaded + ' · 回读 ' + readbacks + ' · 已下载 ' + downloaded);
+    } else if (this.transport instanceof CLIDrive) {
+      const counts = this.transport.counters;
+      lines.push(this.transport.connected ? '已连接 OneDrive（rclone 按需）' : '请检查专用 rclone 授权和 OneDrive 目录。');
+      lines.push('按需命令 ' + this.transport.operations + ' · 已发布 ' + counts.uploaded + ' · 回读 ' + counts.readbacks + ' · 已下载 ' + counts.downloaded);
+    } else if (this.transport instanceof OneDrive) {
+      const counts = this.transport.counters;
+      lines.push(!this.config.oneDrive!.clientId ? '请先设置 Microsoft 应用 ID。' :
+        this.transport.connected ? '已连接 Microsoft Graph' : '请先登录 Microsoft，再创建或连接共享目录。');
+      lines.push('Graph 请求 ' + counts.graph + ' · 上传分片 ' + counts.uploadParts +
+        ' · 已发布 ' + counts.uploaded + ' · 回读 ' + counts.readbacks + ' · 已下载 ' + counts.downloaded);
+    } else if (!this.transport.session) lines.push('本次尚未核验连接，请选择“检查服务连接”。');
+    if (expiry) lines.push('会话到期  ' + new Date(expiry).toLocaleString());
+    if (!accountOk) lines.push(describeError('account_changed'));
+    if (this.restartRequired) lines.push(describeError('restart_required'));
+    if (this.state.isolationFault) lines.push(describeError('isolation_broken'));
+    if (this.queueError) lines.push(describeError(this.queueError, this.modeName));
+    if (expiry && expiry <= Date.now() + 7 * 86400000)
+      lines.push(
+        expiry <= Date.now() ? describeError('needs_auth') : '会话将在一周内到期，请联系管理员续期。',
+      );
+    if (this.transport.session?.groups.some((g) => this.config.groupIds.includes(g.groupId) && !g.write))
+      lines.push('部分群组仅可读取，发布需要编辑权限。');
+    if (details.length) lines.push('', ...details);
+    const warning = (this.transport instanceof DirectStorage && !this.transport.connected) || !accountOk || this.restartRequired || this.state.isolationFault || !!this.queueError ||
+      (!!expiry && expiry <= Date.now());
+    const idle = this.state.paused ? '已暂停' : attention ? '需处理 ' + attention : pending ? '待办 ' + pending : '';
+    const compact = warning ? mode : activity.label || idle;
+    return { text: lines.join('\n'), summary, compact, warning: warning || !!attention, busy: !!activity.label };
+  }
+  statusText() {
+    return this.statusView().text;
+  }
+  private refreshStatus() {
+    if (!this.windows.size) return;
+    const { text, summary, compact, warning, busy } = this.statusView();
+    for (const win of this.windows.keys()) {
+      const doc = win.document;
+      const button = doc.getElementById('paperbridge-activity');
+      if (button) {
+        button.textContent = compact ? 'PDF · ' + compact : 'PaperBridge';
+        button.title = text;
+        button.setAttribute('aria-label', 'PaperBridge · ' + summary);
+        button.style.color = warning ? 'var(--accent-orange, #bb6100)' :
+          busy ? 'var(--accent-blue, #3274ba)' : 'inherit';
+      }
+      doc.getElementById('zgcs-status')?.setAttribute('label', summary);
+      doc.getElementById('zgcs-pause')?.setAttribute('label', this.state.paused ? '恢复自动传输' : '暂停自动传输');
+    }
+  }
+  private showError(window: any, error: any) {
+    const code = error instanceof GateError ? error.code : 'operation_failed';
+    const request = this.transport instanceof Nutstore && this.transport.lastMethod
+      ? ' [' + this.transport.lastMethod + ' ' + this.transport.lastStatus + ']' : '';
+    const message = describeError(code, this.modeName) + request;
+    // A network outage must not leave a modal dialog blocking shutdown or sync.
+    if (
+      [
+        'not_published',
+        'waiting_metadata',
+        'transport_failed',
+        'service_busy',
+        'drive_unavailable',
+        'authorization_backoff',
+        'authorization_unavailable',
+      ].includes(code) &&
+      this.h.Zotero.ProgressWindow
+    ) {
+      const notice = new this.h.Zotero.ProgressWindow({ closeOnClick: true });
+      notice.changeHeadline('PaperBridge');
+      notice.addDescription(message);
+      notice.show();
+      notice.startCloseTimer(8000);
+      return;
+    }
+    this.h.Services.prompt.alert(window, 'PaperBridge', message + '\n' + code);
+  }
+  private askToken(window: any) {
+    const box = { value: '' };
+    if (
+      !this.h.Services.prompt.promptPassword(
+        window,
+        'PaperBridge',
+        '粘贴管理员签发的服务会话 JSON 或其中的 token。请勿输入 Zotero 密码或 API key。',
+        box,
+        null,
+        { value: false },
+      )
+    )
+      return null;
+    const value = box.value.trim();
+    box.value = '';
+    if (!value.startsWith('{')) return value;
+    try {
+      const session = JSON.parse(value);
+      if (String(session.userId) !== this.config.expectedUserId || typeof session.token !== 'string')
+        throw new Error();
+      return session.token;
+    } catch {
+      throw new GateError('invalid_config');
+    }
+  }
+  private async registerDrive(window: any) {
+    const drive = this.config.oneDrive;
+    if (!drive || drive.clientId || this.restartRequired) throw new GateError('drive_bound');
+    const ask = this.h.Services.prompt;
+    const box = { value: '' };
+    if (!ask.prompt(window, 'PaperBridge · Microsoft', '输入已注册的 PaperBridge 公共客户端 ID（不是密码）。',
+      box, null, { value: false })) return;
+    const clientId = box.value.trim().toLowerCase();
+    const next = { ...this.config, oneDrive: { ...drive, clientId } };
+    if (!clientId) return;
+    validateConfig(next, this.config.dataDir);
+    if (!ask.confirm(window, 'PaperBridge', '确认应用 ID 属于本项目且来自可信的注册目录？' +
+      String.fromCharCode(10) + clientId)) return;
+    await this.exclusive(async () => {
+      if (!this.running || this.restartRequired || !this.sameAccount()) throw new GateError('account_changed');
+      const { IOUtils: io, PathUtils: p, Zotero: z } = this.h;
+      const path = p.join(z.Profile.dir, 'group-cloud-sync.json');
+      await this.files.noLinks(path, z.Profile.dir);
+      if (JSON.stringify(await io.readJSON(path)) !== JSON.stringify(this.config))
+        throw new GateError('configuration_changed');
+      const temp = p.join(z.Profile.dir, '.paperbridge-config-' + this.h.Services.uuid.generateUUID().toString().slice(1, -1) + '.tmp');
+      await io.writeUTF8(temp, JSON.stringify(next), { mode: 'create' });
+      try {
+        await io.setPermissions(temp, 0o600);
+        await io.move(temp, path, { noOverwrite: false });
+      } finally { await io.remove(temp, { ignoreAbsent: true }); }
+      this.restartRequired = true;
+      this.transport.close();
+      this.refreshStatus();
+    });
+    ask.alert(window, 'PaperBridge', '应用 ID 已保存。请重开这个测试实例，再选择“登录 Microsoft”。');
+  }
+  private async updateSession(window: any) {
+    const token = this.askToken(window);
+    if (token === null) return;
+    await this.saveConnection({ ...this.config, sessionToken: token }, true);
+    this.h.Services.prompt.alert(
+      window,
+      'PaperBridge',
+      '会话已更新，原任务和快照已保留。请重启此 Zotero 实例，再选择“立即重试待办”。',
+    );
+  }
+  async saveConnection(next: Config, renewalOnly = false) {
+    if (this.direct || next.oneDrive || next.webDAV) throw new GateError('invalid_config');
+    if (!this.running || this.restartRequired) throw new GateError('restart_required');
+    if (
+      !this.sameAccount() ||
+      next.expectedUserId !== this.config.expectedUserId ||
+      next.profileId !== this.config.profileId
+    )
+      throw new GateError('account_changed');
+    validateConfig(next, this.config.dataDir);
+    const sameScope =
+      next.storageNamespace === this.config.storageNamespace &&
+      next.endpoint === this.config.endpoint &&
+      next.groupIds.length === this.config.groupIds.length &&
+      next.groupIds.every((id) => this.config.groupIds.includes(id));
+    if (renewalOnly && !sameScope) throw new GateError('invalid_config');
+    // A new namespace must have its own data directory. Existing cached
+    // objects must never be auto-published into a different deployment.
+    if (next.storageNamespace !== this.config.storageNamespace)
+      throw new GateError('namespace_change_requires_profile');
+    const connection = new Transport(this.h, next);
+    try {
+      await connection.validateConnection(true);
+    } finally {
+      connection.close();
+    }
+    const sameToken = next.sessionToken === this.config.sessionToken;
+    const continuation =
+      sameScope &&
+      (sameToken ||
+        (!!connection.session?.previousTokenSha256 &&
+          tokenDigest(this.h, this.config.sessionToken!) === connection.session.previousTokenSha256));
+    if (renewalOnly && !continuation) throw new GateError('renewal_not_verified');
+    await this.exclusive(async () => {
+      if (!this.running || this.restartRequired) throw new GateError('restart_required');
+      if (!this.sameAccount()) throw new GateError('account_changed');
+      if (!continuation && this.activeTasks().some((task) => !['ready', 'cancelled'].includes(task.state)))
+        throw new GateError('pending_tasks_require_resolution');
+      const { IOUtils: io, PathUtils: p, Zotero: z } = this.h;
+      const profile = z.Profile.dir,
+        file = p.join(profile, 'group-cloud-sync.json');
+      await this.files.noLinks(file, profile);
+      const onDisk = await io.readJSON(file);
+      if (
+        onDisk.profileId !== this.config.profileId ||
+        onDisk.sessionToken !== this.config.sessionToken ||
+        onDisk.expectedUserId !== this.config.expectedUserId ||
+        onDisk.storageNamespace !== this.config.storageNamespace ||
+        onDisk.endpoint !== this.config.endpoint ||
+        JSON.stringify(onDisk.groupIds) !== JSON.stringify(this.config.groupIds)
+      )
+        throw new GateError('configuration_changed');
+      const temp = p.join(
+        profile,
+        '.paperbridge-config-' + this.h.Services.uuid.generateUUID().toString().slice(1, -1) + '.tmp',
+      );
+      if (typeof io.setPermissions !== 'function') throw new GateError('unsupported_build');
+      let created = false;
+      try {
+        await io.writeUTF8(temp, JSON.stringify(next, null, 2), { mode: 'create', flush: true });
+        created = true;
+        await io.setPermissions(temp, 0o600);
+        if (!this.running || !this.sameAccount()) throw new GateError('account_changed');
+        if (!continuation && this.activeTasks().some((task) => !['ready', 'cancelled'].includes(task.state)))
+          throw new GateError('pending_tasks_require_resolution');
+        await io.move(temp, file, { noOverwrite: false });
+        created = false;
+      } finally {
+        if (created) await io.remove(temp, { ignoreAbsent: true });
+      }
+      this.restartRequired = true;
+      this.activity.stop();
+      this.transport.close();
+      this.refreshStatus();
+      // Leave PDF guards installed until shutdown, even after a config change.
+    });
+  }
+  private async configure(window: any) {
+    const prompt = this.h.Services.prompt;
+    const ask = (label: string, value: string) => {
+      const box = { value };
+      return prompt.prompt(window, 'PaperBridge', label, box, null, { value: false })
+        ? box.value.trim()
+        : null;
+    };
+    const endpoint = ask(
+      '清单服务地址（本机 http://127.0.0.1:端口）。修改后需重启当前 Zotero 实例。',
+      this.config.endpoint!,
+    );
+    if (endpoint === null) return;
+    const groups = ask('启用的群组 ID，多个用逗号分隔', this.config.groupIds.join(','));
+    if (groups === null) return;
+    const token = this.askToken(window);
+    if (token === null) return;
+    const groupIds = groups
+      .split(/[,，]/)
+      .map((id) => id.trim())
+      .filter(Boolean);
+    if (groupIds.some((id) => !this.h.Zotero.Groups.getLibraryIDFromGroupID(Number(id))))
+      throw new GateError('invalid_config');
+    const next = { ...this.config, endpoint, groupIds, sessionToken: token };
+    if (
+      this.config.groupIds.length !== groupIds.length ||
+      groupIds.some((id) => !this.config.groupIds.includes(id))
+    ) {
+      next.standardHashes = Object.fromEntries(
+        Object.entries(this.config.standardHashes).filter(
+          ([key]) => key.includes('/') && groupIds.includes(key.split('/')[0]),
+        ),
+      );
+    }
+    await this.saveConnection(next);
+    prompt.alert(window, 'PaperBridge', '连接身份已核验并保存。请重启当前 Zotero 实例使配置生效。');
+  }
+
+  attachWindow(window: any) {
+    if (this.windows.has(window) || !window.ZoteroPane) return;
+    const p = new Patches(),
+      c = this;
+    this.windows.set(window, p);
+    const attachMergePane = () => {
+      if (!c.running || !c.windows.has(window)) return;
+      const proto = window.customElements?.get('duplicates-merge-pane')?.prototype;
+      if (proto)
+        p.wrap(
+          proto,
+          'merge',
+          (original) =>
+            function (this: any, ...args: any[]) {
+              return c.guards.mergePreservingAttachments(this._masterItem, this._otherItems, () =>
+                original.apply(this, args),
+              );
+            },
+        );
+    };
+    if (window.customElements?.get('duplicates-merge-pane')) attachMergePane();
+    else window.customElements?.whenDefined('duplicates-merge-pane').then(attachMergePane);
+    p.wrap(
+      window.ZoteroPane,
+      'viewAttachment',
+      (original) =>
+        async function (this: any, ids: any, ...args: any[]) {
+          for (const id of Array.isArray(ids) ? ids : [ids]) {
+            const item = await c.h.Zotero.Items.getAsync(id);
+            if (c.running && c.managed(item)) {
+              try {
+                await c.ensure(item);
+              } catch (error) {
+                c.showError(window, error);
+                return;
+              }
+            }
+          }
+          return original.call(this, ids, ...args);
+        },
+    );
+    const toolbar = window.document.getElementById('zotero-tabs-toolbar');
+    if (toolbar) {
+      const button = window.document.createElementNS('http://www.w3.org/1999/xhtml', 'button');
+      button.id = 'paperbridge-activity';
+      button.type = 'button';
+      button.style.cssText = 'font:inherit;font-size:12px;font-weight:500;white-space:nowrap;' +
+        'background:transparent;border:1px solid color-mix(in srgb,currentColor 22%,transparent);' +
+        'padding:2px 7px;border-radius:6px;margin-inline:5px;cursor:pointer;-moz-window-dragging:no-drag';
+      button.addEventListener('click', () =>
+        c.h.Services.prompt.alert(window, 'PaperBridge', c.statusText()));
+      toolbar.insertBefore(button, toolbar.querySelector('#zotero-tb-sync-error'));
+      c.refreshStatus();
+    }
+    const toolsMenu = window.document.getElementById('menu_ToolsPopup');
+    let menu = toolsMenu;
+    if (toolsMenu) {
+      const root = window.document.createXULElement('menu');
+      root.id = 'paperbridge-menu';
+      root.setAttribute('label', 'PaperBridge');
+      menu = window.document.createXULElement('menupopup');
+      root.appendChild(menu);
+      toolsMenu.appendChild(root);
+    }
+    if (menu) {
+      const add = (id: string, label: string, action: () => any) => {
+        const e = window.document.createXULElement('menuitem');
+        e.id = id;
+        e.setAttribute('label', label);
+        e.addEventListener('command', async () => {
+          try {
+            await action();
+          } catch (error) {
+            c.showError(window, error);
+          }
+        });
+        menu.appendChild(e);
+      };
+      add('zgcs-status', '查看传输状态', () =>
+        c.h.Services.prompt.alert(window, 'PaperBridge', c.statusText()),
+      );
+      add('paperbridge-check', '检查服务连接', async () => {
+        if (!c.sameAccount()) throw new GateError('account_changed');
+        if (c.restartRequired) throw new GateError('restart_required');
+        try {
+          await c.transport.validateConnection(true);
+        } finally {
+          c.refreshStatus();
+        }
+        c.h.Services.prompt.alert(window, 'PaperBridge', (c.config.webDAV ? '已核验坚果云共享目录。\n' : c.config.oneDrive ? '已核验 OneDrive 目录读取权限。\n' : '服务身份与群组权限核验通过。\n') + c.statusText());
+      });
+      if (c.transport instanceof Nutstore) {
+        const drive=c.transport;
+        add('paperbridge-webdav', '连接坚果云 WebDAV…', async () => {
+          if (!c.sameAccount()) throw new GateError('account_changed');
+          if (c.restartRequired) throw new GateError('restart_required');
+          const user = { value: '' }, pass = { value: '' };
+          try {
+            if (!c.h.Services.prompt.promptUsernameAndPassword(window, 'PaperBridge · 坚果云 WebDAV',
+              '目录 ' + drive.folderName + '。请输入坚果云账号邮箱和专用应用密码，勿用登录密码。' +
+              '验证后存入本机登录管理器，应用授权可能覆盖其他目录。' +
+              (c.config.webDAV!.owner ? '首次连接将在目录内创建标记并检查防覆盖能力。' : '请等待创建者完成连接。'),
+              user, pass, null, {value:false})) return;
+            await c.exclusive(() => drive.connect(user.value.trim(),pass.value.trim()));
+          } finally {
+            user.value=pass.value='';
+            c.refreshStatus();
+          }
+          await c.retryPending();
+          c.h.Services.prompt.alert(window,'PaperBridge','已连接坚果云 WebDAV。'+String.fromCharCode(10)+c.statusText());
+        });
+      } else if (c.transport instanceof CLIDrive) {
+        add('paperbridge-ondemand', '关于 OneDrive 按需传输', () =>
+          c.h.Services.prompt.alert(window, 'PaperBridge',
+            '当前使用 rclone 的微软授权。传输时才启动本机工具，结束后自动退出。' +
+            '授权范围可能覆盖其他文件。不要分享配置文件。请在此专用实例中核对目录。' +
+            String.fromCharCode(10) + c.statusText()));
+      } else if (c.transport instanceof OneDrive) {
+        const drive = c.transport;
+        const prompt = c.h.Services.prompt;
+        if (!c.config.oneDrive!.clientId)
+          add('paperbridge-client-id', '设置 Microsoft 应用 ID…', () => c.registerDrive(window));
+        const ready = async () => {
+          c.markDirty();
+          c.wakeQueue(0);
+          c.refreshStatus();
+          prompt.alert(window, 'PaperBridge', '已连接 OneDrive 专用目录。' + String.fromCharCode(10) + c.statusText());
+        };
+        add('paperbridge-login', '登录 Microsoft…', async () => {
+          await c.exclusive(() => drive.login((code) => {
+            const uri = 'https://microsoft.com/devicelogin';
+            c.h.Zotero.launchURL(uri);
+            prompt.alert(window, 'PaperBridge · Microsoft', [
+              '请在微软页面输入此设备代码，勿发送给他人。',
+              code, uri, '确认授权对象是你登记的应用，文件读写授权可能不限于测试目录。完成后点确定。',
+            ].join(String.fromCharCode(10)));
+          }));
+          try {
+            await drive.validateConnection(true);
+            await c.retryPending();
+            await ready();
+          } catch (error) {
+            if (!(error instanceof GateError) || error.code !== 'drive_unbound') throw error;
+            prompt.alert(window, 'PaperBridge', '已登录。组长选择“创建专用目录”，成员选择“连接共享目录”。');
+          }
+        });
+        add('paperbridge-drive-create', '创建专用目录…', async () => {
+          if (!prompt.confirm(window, 'PaperBridge', '在当前 OneDrive 根目录创建或连接 ' + drive.folderName +
+              '？请只向参与试用的指定账号共享此目录。')) return;
+          await c.exclusive(() => drive.bind());
+          await ready();
+        });
+        add('paperbridge-drive-join', '连接共享目录…', async () => {
+          const box = { value: '' };
+          if (!prompt.promptPassword(window, 'PaperBridge', '粘贴已邀请你的 OneDrive 文件夹链接。目录名 ' +
+            drive.folderName, box, null, { value: false })) return;
+          const link = box.value.trim();
+          box.value = '';
+          await c.exclusive(() => drive.bind(link));
+          await ready();
+        });
+      } else {
+        add('paperbridge-index', '检查附件索引更新', async () => {
+          c.indexAt = 0;
+          c.wakeQueue(0);
+        });
+        if (!this.config.relay) add('paperbridge-session', '更新服务会话…', () => c.updateSession(window));
+        if (!this.config.relay) add('zgcs-configure', '配置服务与群组…', () => c.configure(window));
+      }
+      add('zgcs-retry', '立即重试待办', () => c.retryPending());
+      add('zgcs-pause', '暂停自动传输', () => c.togglePaused());
+      const selected = () => {
+        const items = window.ZoteroPane.getSelectedItems();
+        if (items.length !== 1 || !c.managed(items[0])) throw new GateError('select_managed_pdf');
+        return items[0];
+      };
+      add('paperbridge-cancel', '取消所选待办（保留文件）', () => c.cancelTask(selected()));
+      add('paperbridge-requeue', '重新建立所选上传任务', async () => {
+        const item = selected();
+        if (
+          c.h.Services.prompt.confirm(
+            window,
+            'PaperBridge',
+            '将保留旧操作与快照，并用相同 PDF 内容建立新任务。继续？',
+          )
+        )
+          await c.restartTask(item);
+      });
+      c.refreshStatus();
+      const entry = window.document.createXULElement('menuitem');
+      entry.id = 'zgcs-publish';
+      entry.setAttribute('label', '发布所选 PDF');
+      entry.addEventListener('command', async () => {
+        try {
+          const items = window.ZoteroPane.getSelectedItems();
+          if (items.length !== 1 || !c.managed(items[0])) throw new GateError('select_managed_pdf');
+          await c.publish(items[0]);
+          c.h.Services.prompt.alert(window, 'PaperBridge', 'PDF 已发布并校验。');
+        } catch (e: any) {
+          c.showError(window, e);
+        }
+      });
+      menu.appendChild(entry);
+      const restore = window.document.createXULElement('menuitem');
+      restore.id = 'zgcs-restored';
+      restore.setAttribute('label', '核验已恢复的 PDF');
+      restore.addEventListener('command', async () => {
+        try {
+          const items = window.ZoteroPane.getSelectedItems();
+          if (items.length !== 1 || !c.managed(items[0])) throw new GateError('select_managed_pdf');
+          await c.confirmRestored(items[0]);
+          c.h.Services.prompt.alert(window, 'PaperBridge', '已核验原件，保留已有的冲突副本。');
+        } catch (e: any) {
+          c.showError(window, e);
+        }
+      });
+      menu.appendChild(restore);
+      const isolation = window.document.createXULElement('menuitem');
+      isolation.id = 'zgcs-isolation';
+      isolation.setAttribute(
+        'label',
+        this.state.isolationFault ? '发布已暂停，请核验文件同步隔离' : '核验文件同步隔离',
+      );
+      isolation.addEventListener('command', async () => {
+        try {
+          await c.confirmIsolation();
+          c.h.Services.prompt.alert(window, 'PaperBridge', '已确认官方群组文件同步关闭，可以重新发布。');
+        } catch (e: any) {
+          c.showError(window, e);
+        }
+      });
+      menu.appendChild(isolation);
+    }
+  }
+  detachWindow(window: any) {
+    this.windows.get(window)?.restore();
+    this.windows.delete(window);
+    for (const id of ['zgcs-status', 'zgcs-configure', 'zgcs-retry', 'zgcs-pause'])
+      window.document.getElementById(id)?.remove();
+    window.document.getElementById('zgcs-publish')?.remove();
+    window.document.getElementById('zgcs-restored')?.remove();
+    window.document.getElementById('zgcs-isolation')?.remove();
+    window.document.getElementById('paperbridge-activity')?.remove();
+    window.document.getElementById('paperbridge-menu')?.remove();
+  }
+  async stop() {
+    if (!this.running) return;
+    this.running = false;
+    this.queueClosing = true;
+    if (this.queueTimer) this.h.clearTimeout(this.queueTimer);
+    if (this.notifierId !== undefined) this.h.Zotero.Notifier.unregisterObserver(this.notifierId);
+    this.transport.close();
+    if (this.observer)
+      this.h.Services.prefs.removeObserver('extensions.zotero.sync.storage.groups.enabled', this.observer);
+    for (const win of this.windows.keys()) this.detachWindow(win);
+    this.guards.restore();
+    await this.queueRun.catch(() => {});
+    await this.transfers.idle();
+    await this.saveChain;
+    // Do not enable official file sync, remove cached files, or erase task state.
+  }
+}
+
+export function startupMessage(error: unknown): string {
+  if (error instanceof GateError) return describeError(error.code);
+  return '请检查独立配置、数据目录权限和插件兼容性。';
+}
+
+export async function start(h: Host): Promise<Controller | undefined> {
+  const { Zotero: z, IOUtils: io, PathUtils: p, Services: s } = h;
+  const configPath = p.join(z.Profile.dir, 'group-cloud-sync.json');
+  // An accidental install in the real profile must not alter preferences or attach hooks.
+  if (!(await io.exists(configPath))) {
+    z.debug('PaperBridge idle. This profile has no configuration.');
+    return;
+  }
+  assertSupportedBuild(z.version, s.appinfo.OS, s.appinfo.appBuildID);
+  const config: Config = await io.readJSON(configPath).catch(() => {
+    throw new GateError('invalid_config');
+  });
+  validateConfig(config, z.DataDirectory.dir);
+  if (config.expectedUserId !== String(z.Users.getCurrentUserID() || ''))
+    throw new GateError('account_changed');
+  const marker = await io.readJSON(p.join(config.dataDir, '.zgcs-isolated.json')).catch(() => {
+    throw new GateError('not_isolated_profile');
+  });
+  if (!marker || marker.profileId !== config.profileId || marker.profileDir !== z.Profile.dir)
+    throw new GateError('not_isolated_profile');
+  const path = p.join(config.dataDir, 'group-cloud-sync', 'state.json');
+  let state: State;
+  if (await io.exists(path)) {
+    try {
+      state = validateState(await io.readJSON(path), config, p);
+    } catch (error) {
+      if (error instanceof GateError && error.code === 'account_changed') throw error;
+      throw new GateError('invalid_state');
+    }
+  } else
+    state = {
+      schemaVersion: 1,
+      profileId: config.profileId,
+      userId: String(z.Users.getCurrentUserID() || ''),
+      manifests: {},
+      tasks: {},
+      conflicts: {},
+    };
+  const c = new Controller(h, config, state);
+  try {
+    await c.initialize();
+  } catch (e) {
+    await c.stop().catch(() => {});
+    throw e;
+  }
+  return c;
+}

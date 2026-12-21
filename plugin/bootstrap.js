@@ -1,0 +1,83 @@
+var controller;
+var startupGeneration = 0;
+var loginTimer;
+var waitingGeneration;
+async function waitForMemberLogin(generation, host) {
+  const file = PathUtils.join(Zotero.Profile.dir, 'group-cloud-sync.json');
+  const config = await IOUtils.readJSON(file);
+  if (!config.relay || !config.expectedUserId || Zotero.Users.getCurrentUserID()) return false;
+  waitingGeneration = generation;
+  function check() {
+    if (generation !== startupGeneration || generation !== waitingGeneration) return;
+    const user = Zotero.Users.getCurrentUserID();
+    if (!user) {
+      loginTimer = setTimeout(check, 1500);
+      return;
+    }
+    waitingGeneration = undefined;
+    void startup({ rootURI: host.rootURI });
+  }
+  loginTimer = setTimeout(check, 1500);
+  return true;
+}
+
+async function startup({ rootURI }) {
+  const generation = ++startupGeneration;
+  await Zotero.initializationPromise;
+  if (generation !== startupGeneration) return;
+  try {
+    Services.scriptloader.loadSubScript(rootURI + 'plugin.js', this);
+    const next = await ZGCS.start({
+      Zotero,
+      Services,
+      IOUtils,
+      PathUtils,
+      ChromeUtils,
+      Components,
+      setTimeout,
+      clearTimeout,
+      rootURI,
+    });
+    if (generation !== startupGeneration) {
+      await next?.stop();
+      return;
+    }
+    controller = next;
+    for (const win of Zotero.getMainWindows()) controller?.attachWindow(win);
+  } catch (error) {
+    if (error?.code === 'account_changed' && generation === startupGeneration &&
+        await waitForMemberLogin(generation, { rootURI }).catch(() => false)) return;
+    await controller?.stop().catch(() => {});
+    controller = undefined;
+    // Do not display raw exceptions. JSON parsing and file errors can contain
+    // credentials, sensitive paths or other details from the local profile.
+    const text = typeof ZGCS === 'undefined' ? '请检查插件安装包。' : ZGCS.startupMessage(error);
+    Zotero.debug('PaperBridge disabled. ' + text);
+    Zotero.uiReadyPromise
+      .then(() => {
+        if (generation !== startupGeneration || !Zotero.ProgressWindow) return;
+        const message = new Zotero.ProgressWindow({ closeOnClick: true });
+        message.changeHeadline('PaperBridge 未启用');
+        message.addDescription(text + ' 文件保护未生效，请先不要修改共享 PDF。');
+        message.show();
+        message.startCloseTimer(15000);
+      })
+      .catch(() => {});
+  }
+}
+function onMainWindowLoad({ window }) {
+  controller?.attachWindow(window);
+}
+function onMainWindowUnload({ window }) {
+  controller?.detachWindow(window);
+}
+async function shutdown() {
+  ++startupGeneration;
+  clearTimeout(loginTimer);
+  waitingGeneration = undefined;
+  const previous = controller;
+  controller = undefined;
+  await previous?.stop();
+}
+function install() {}
+function uninstall() {}

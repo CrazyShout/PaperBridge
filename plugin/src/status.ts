@@ -1,0 +1,119 @@
+import { automatic, type Task } from './queue.ts';
+const messages: Record<string, string> = {
+  drive_registration: '请核对微软应用的客户端 ID、租户和公共客户端流设置。',
+  drive_unbound: '请登录 Microsoft，再选择创建或连接 OneDrive 专用目录。',
+  drive_missing: '无法访问 OneDrive 或共享目录，请检查权限、邀请和学校策略。',
+  drive_folder: '目录不匹配，请核对组长指定的文件夹名称与授权账号。',
+  drive_bound: '本实例已绑定专用目录。切换目录请另建测试实例。',
+  drive_url: '链接域名或协议未通过校验，请使用微软原始链接。',
+  drive_unavailable: '未完成 OneDrive 直连，请检查网络或稍后重试。',
+  drive_vault: '无法读写本机的 PaperBridge 登录记录，请核对测试实例。',
+  drive_full: 'OneDrive 容量不足，请联系共享目录所有者。',
+  invalid_state: '本地任务或清单未通过校验，请保留数据目录和备份，交由管理员核对。',
+  not_isolated_profile: '请从原来的独立目录启动，核对配置和数据目录是否配套。',
+  unsupported_build: '此 Zotero 版本或平台尚未通过兼容性检查，请核对受支持的构建。',
+  waiting_metadata: '等待 Zotero 同步条目，请确认账号已登录。',
+  not_published: '云端还没有这份 PDF，请让持有原件的成员先发布。',
+  transport_failed: '连不上清单服务，请检查本机服务或 SSH 转发。',
+  cloud_unavailable: '存储服务暂时不可用，请检查 OpenList 挂载。',
+  authorization_unavailable: '暂时无法核对 Zotero 群组权限，稍后重试。',
+  authorization_backoff: 'Zotero 要求稍后再试，已延后请求。',
+  service_busy: '服务正在处理其他传输，稍后重试。',
+  permission_denied: '请核对群组成员身份、编辑权限和服务授权。',
+  needs_auth: '服务会话已失效，请向管理员申请续期，再选择“更新服务会话”。',
+  account_changed: '账号和配置不匹配，请回到原测试账号或使用另一个独立配置。',
+  local_content_changed: '本地 PDF 与原件不同。请保留修改版，恢复原件后执行“核验已恢复的 PDF”。',
+  content_conflict: '文件与云端版本不同，已停止传输。请保留两份文件并核对原件。',
+  parent_changed: '发布前父条目已改变。请核对文件后重建上传任务。',
+  operation_conflict: '原操作与当前会话或文件不匹配，请核对原任务和快照。',
+  legacy_requires_consensus: '这份附件已有官方文件，请管理员和成员先核对原件哈希。',
+  isolation_broken: '官方群组文件同步设置发生变化，请先核验隔离设置。',
+  restart_required: '配置已保存，请重启此 Zotero 实例。',
+  namespace_change_requires_profile: '新存储空间需要新的独立配置和数据目录，以免旧缓存被误上传。',
+  configuration_changed: '磁盘上的配置已变更，请重启 Zotero 后再操作。',
+  renewal_not_verified: '新会话并非原会话的直接续期，请向管理员索取对应的更新文件。',
+  staging_full: '服务端暂存空间不足，请管理员检查磁盘和待恢复文件。',
+  staging_corrupt: '服务端暂存副本校验失败，请管理员保留原件并检查备份。',
+  disk_full: '本机空间不足，释放空间后可重试。',
+  member_connection: '无法建立邀请专用连接。请检查网络并关闭重复打开的成员实例。若设备已撤销，请索取新邀请。',
+  pdf_over_limit: '单篇 PDF 超过 100 MiB 上限，已停止传输。请联系作者 Yunjiang XU 说明文件大小和使用需求。',
+  invalid_size: 'PDF 大小超限或传输长度异常，请检查文件和服务限制。',
+  not_pdf: '文件内容不是有效的 PDF 文件头。',
+  object_missing: '清单已存在，但云端文件缺失，请管理员核对备份。',
+  object_corrupt: '云端文件校验失败，请管理员检查原件和备份。',
+  snapshot_missing: '原上传快照缺失，请核对备份。不会用当前内容替换旧快照。',
+  attachment_unavailable: 'Zotero 无法确认该附件，请先同步并检查它是否已被删除。',
+  reader_in_use: '请先关闭该 PDF 的阅读器再重试。',
+  select_managed_pdf: '请只选择一份已配置群组中的存储型 PDF 附件。',
+  task_cancelled: '原任务已取消。请核对所选 PDF 后明确重建上传任务。',
+  pending_tasks_require_resolution: '仍有待办。续期请使用原会话的更新文件，切换服务前请先处理待办。',
+  invalid_config: '请核对服务地址、存储空间和群组 ID。',
+  p1_requires_loopback: '请使用本机地址 http://127.0.0.1:端口/。',
+  queue_failed: '无法更新传输队列，请检查数据目录和可用空间。',
+  invalid_manifest: '清单格式或附件身份不匹配，已停止传输。',
+  invalid_metadata: '官方附件信息不完整，请同步后重试。',
+  immutable_pdf: '共享 PDF 不能原地改写，请将修改内容导出为独立副本。',
+  annotation_transfer_blocked: '请导出保留批注的独立副本。',
+  unsafe_filename: '文件名不适用于本机，请在 Zotero 中修正文件名。',
+  attachment_deleted: '附件已删除，任务已停止。',
+  group_removed: '原群组不可用，任务已停止。',
+  source_changing: '文件正在变化，请等写入完成后重试。',
+  path_changed: '附件位置发生变化，请重新打开。',
+  operation_failed: '操作未完成，请检查连接和本地文件。',
+};
+export function describeError(code: string, direct: boolean | 'rclone' | 'webdav' = false) {
+  if (direct === 'webdav') {
+    const hint = ({
+      drive_unbound:'请选择“工具 → PaperBridge → 连接坚果云 WebDAV”。',
+      needs_auth:'请检查坚果云邮箱和专用应用密码，再从工具菜单重新连接。',
+      drive_missing:'未找到指定多人文件夹。请确认已接受邀请，且目录位于顶层。',
+      drive_folder:'找不到匹配的共享标记。请先让创建者连接，再检查邀请和目录名称。',
+      permission_denied:'请检查坚果云共享权限、应用授权和 Zotero 群组编辑权限。',
+      drive_full:'坚果云空间或流量不足，请检查当前账号的额度。',
+      transport_failed:'坚果云传输失败，请检查授权和网络。',
+      drive_unavailable:'坚果云连接未完成，请检查网络或稍后重试。',
+      drive_url:'坚果云响应地址不受支持，已停止传输。',
+      service_busy:'坚果云访问受限，请等待一段时间后再重试。',
+      dav_unsafe:'未能验证非覆盖写入，已停止发布。请保留原件。',
+      dav_listing:'坚果云返回的目录可能不完整。请使用只包含试用文件的小目录。',
+      dav_protocol:'坚果云返回了无法验证的响应，请检查访问权限和服务状态。',
+      drive_vault:'本机坚果云凭据不可用，请核查独立实例。',
+      invalid_metadata:'坚果云文件元数据异常，已停止传输。',
+    } as Record<string,string>);
+    if (Object.hasOwn(hint,code)) return hint[code];
+  }
+  if (direct === 'rclone') {
+    if (code === 'needs_auth' || code === 'drive_unbound')
+      return '请在本机为此测试实例重新完成 rclone 授权，再检查连接。';
+    if (code === 'drive_folder') return 'OneDrive 目录与首次绑定的目录不一致，已停止传输。';
+  }
+  if (direct) {
+    if (code === 'needs_auth') return '请从工具菜单重新登录 Microsoft，授权后检查连接。';
+    if (code === 'permission_denied') return '请检查 OneDrive 共享权限、学校策略和 Zotero 群组权限。';
+    if (code === 'service_busy') return '微软服务繁忙或正在等待授权，请稍后重试。';
+    if (code === 'transport_failed') return messages.drive_unavailable;
+  }
+  return Object.hasOwn(messages, code) ? messages[code] : messages.operation_failed;
+}
+export function queueSummary(rows: Task[], mode: string, now = Date.now(), activity = '', direct: boolean | 'rclone' | 'webdav' = false) {
+  const pending = rows.filter(automatic);
+  const attention = rows.filter((t) => ['conflict', 'needs_auth', 'blocked'].includes(t.state));
+  const summary = mode + (activity ? ' · ' + activity : '') + ' · 待办 ' + pending.length + ' · 需处理 ' + attention.length;
+  const problemRows = [...attention, ...pending.filter((t) => t.error)];
+  const details = problemRows.slice(0, 8).map((t) => {
+    const retry =
+      automatic(t) && t.nextAttemptAt && t.nextAttemptAt > now
+        ? '（' + Math.ceil((t.nextAttemptAt - now) / 1000) + ' 秒后可重试）'
+        : '';
+    return (
+      (t.kind === 'upload' ? '上传' : '下载') +
+      ' ' +
+      (t.attachmentKey || 'PDF') +
+      '  ' +
+      describeError(t.error || 'operation_failed', direct) +
+      retry
+    );
+  });
+  if (problemRows.length > 8) details.push('还有 ' + (problemRows.length - 8) + ' 项待查看。');
+  return { summary, details, pending: pending.length, attention: attention.length };
+}

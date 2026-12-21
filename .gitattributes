@@ -1,0 +1,4 @@
+# Synthetic fixture bytes and SHA-256 values must survive platform checkouts.
+*.pdf binary
+*.xpi binary
+*.zip binary
