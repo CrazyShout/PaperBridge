@@ -1,14 +1,14 @@
 {
   "manifest_version": 2,
   "name": "PaperBridge",
-  "version": "0.11.1",
-  "description": "Share verified group PDFs through Nutstore WebDAV, OneDrive or a private storage service and keep annotations in Zotero.",
+  "version": "0.12.1",
+  "description": "Import a group invitation in Zotero to share verified PDFs, snapshots and images. Other libraries keep their own sync settings.",
   "author": "PaperBridge contributors",
   "applications": {
     "zotero": {
       "id": "paperbridge@local.research",
-      "update_url": "https://paperbridge.invalid/updates.json",
-      "strict_min_version": "10.0.6",
+      "update_url": "https://github.com/CrazyShout/PaperBridge/releases/latest/download/updates.json",
+      "strict_min_version": "10.0.11",
       "strict_max_version": "10.0.11"
     }
   },

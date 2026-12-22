@@ -13,6 +13,7 @@ const allowed = new Set([
   'stateDir',
   'storageNamespace',
   'groups',
+  'closedMembershipGroups',
   'port',
   'openlistOrigin',
   'openlistTokenFile',

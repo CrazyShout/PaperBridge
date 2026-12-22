@@ -1,3 +1,4 @@
+import { updateManifest } from './updates.mjs';
 import { build } from 'esbuild';
 import { mkdir, copyFile, readFile, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
@@ -35,4 +36,6 @@ await writeFile(
     file.split('/').at(-1) +
     '\n',
 );
-console.log(file);
+const updates = updateManifest(manifest, await readFile(file));
+await writeFile('dist/updates.json', JSON.stringify(updates, null, 2) + '\n');
+console.log(file, 'dist/updates.json');

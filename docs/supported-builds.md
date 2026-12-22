@@ -1,17 +1,26 @@
 # Supported Zotero builds
 
-PaperBridge wraps internal desktop entry points. Both the installation version range and the runtime version, OS and BuildID must match. The add-on may be disabled by Zotero before the startup diagnostic can run. A missing PaperBridge menu means protection is unavailable. Use an independent profile and stop editing shared PDFs until compatibility is verified.
+PaperBridge wraps internal desktop entry points. Both the installation version range and the runtime version, OS and BuildID must match. The add-on may be disabled by Zotero before the startup diagnostic can run. A missing PaperBridge menu means protection is unavailable. Pause shared file changes and verify compatibility before continuing.
+
+## Supported in PaperBridge 0.12.1
 
 | Zotero | Platform | BuildID | Evidence |
 | --- | --- | --- | --- |
 | 10.0.11 | macOS | `20261216160235` | Two-account desktop trial with five papers and native annotation checks |
 | 10.0.11 | Windows x64 | `20261216210303` | Two-account desktop trial with five papers and native annotation checks |
+
+## Archived builds
+
+These older builds were used for previous pilots and are outside the 0.12.1 manifest range.
+
+| Zotero | Platform | BuildID | Evidence |
+| --- | --- | --- | --- |
 | 10.0.9 | macOS | `20261110213110` | 0.5.0 native 18-case run in a signed isolated copy |
 | 10.0.8 | Windows x64 | `20261106171835` | Earlier authenticated 0.4.1 pilot |
 | 10.0.6 | macOS | `20261007113827` | Earlier authenticated 0.4.1 pilot |
 | 10.0.6 | Windows x64 | `20261007153950` | Package and adapter review. Windows updated before the authenticated pilot. |
 
-Prefer the audited 10.0.11 builds for this round. The [official Zotero changelog](https://www.zotero.org/support/changelog) lists security fixes in 10.0.10 and 10.0.11. Avoid downgrading or disabling updates. Intermediate versions, Linux desktop and mobile clients have not been accepted. Linux is supported for the manifest service only.
+Use the audited 10.0.11 builds for the in-place invitation flow. Earlier results cover isolated profiles only. The [official Zotero changelog](https://www.zotero.org/support/changelog) lists security fixes in 10.0.10 and 10.0.11. Avoid downgrading or disabling updates. Intermediate versions, Linux desktop and mobile clients have not been accepted. Linux is supported for the manifest service only.
 
 ## Audit a new distribution
 

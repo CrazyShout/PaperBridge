@@ -1,12 +1,14 @@
 # Verification scope
 
-PaperBridge is an early release for trusted private groups using dedicated Zotero profiles. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
+Version 0.12 supports existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
 
 ## Automated coverage
 
 The [test guide](../tests/README.md) describes the reproducible checks. They exercise permission changes, operator renewal, invitation replay, withdrawal, cache integrity, retry behavior, conflict handling, installation and packaging. The public build adds checks for deployment-specific storage and the forwarding username. Normal CI uses synthetic records, local HTTP listeners and simulated upstream services. No personal library or cloud credentials are required.
 
 ## Desktop and service trials
+
+The 0.12 in-place integration was exercised on macOS and Windows 11 x64 with Zotero 10.0.11. The [native daily driver](../scripts/native_daily.py) uses the compiled plugin in a signed-out fixture with two synthetic groups and a personal library. It covers device key generation, group routing, preserving an existing wrapper, and PDF, HTML and PNG handling. Live invitation redemption, service authorization, index refresh and on-demand retrieval of two missing PDFs were also observed on a daily macOS profile. Windows checks for this version used synthetic identities only.
 
 Earlier builds were exercised on macOS and Windows with two accounts and five open-access papers. Both readers checked original file hashes, page counts, titles and annotation identity, text and positions. The exercise included missing desktop copies, cache hits and misses, application shutdown and service restarts. No live PDFs, account details, operating logs or deployment snapshots are distributed in this repository.
 

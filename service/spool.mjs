@@ -1,3 +1,4 @@
+import { validPrefix } from './formats.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { open, unlink, readdir, lstat } from 'node:fs/promises';
@@ -101,15 +102,15 @@ export class Spool {
 export async function verifyStream(stream, expected, file, code = 'object_corrupt') {
   const hash = createHash('sha256');
   let bytes = 0;
-  const magic = Buffer.alloc(5);
+  const magic = Buffer.alloc(256);
   for await (const chunk of stream) {
     if (bytes + chunk.length > expected.sizeBytes) throw fail(503, code);
-    if (bytes < 5) magic.set(chunk.subarray(0, 5 - bytes), bytes);
+    if (bytes < magic.length) magic.set(chunk.subarray(0, magic.length - bytes), bytes);
     bytes += chunk.length;
     hash.update(chunk);
     if (file) await file.writeFile(chunk);
   }
-  if (bytes !== expected.sizeBytes || magic.toString() !== '%PDF-' || hash.digest('hex') !== expected.sha256)
+  if (bytes !== expected.sizeBytes || !validPrefix(magic.subarray(0, bytes), expected.mimeType) || hash.digest('hex') !== expected.sha256)
     throw fail(503, code);
 }
 

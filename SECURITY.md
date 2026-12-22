@@ -1,6 +1,6 @@
 # Security and private reports
 
-This development build is intended for dedicated private groups with a trusted host operator. The plugin uses privileged Zotero interfaces. Verify the package and exact runtime build. Keep a separate profile and a private operating-system account.
+This development build is intended for private or explicitly configured closed-membership groups with a trusted host operator. The plugin uses privileged Zotero interfaces. Verify the package and exact runtime build. Back up the profile and use a private operating-system account. Version 0.12 supports the current Zotero profile. While active, it suspends native file transfers only in the one bound group. Unsupported file types in that group stay local. Disabling or uninstalling restores the original behavior, including any existing native upload settings.
 
 ## Single-device invitations
 
@@ -9,6 +9,10 @@ An unclaimed `.paperbridge` file is a bearer credential. Its recipient can see t
 Protect the profile and its device key and bearer. They are local files, not hardware-bound secrets. A copied profile can impersonate that device. Restrict the dedicated SSH account to the one loopback listener, deny shells and all other forwarding, and test the effective server configuration. The numeric HTTP Host is a routing check. Access requires the service credential. A malicious local process is outside the trust model.
 
 Revoke a misplaced invitation or device with `withdraw`. Preserve only its ID for revocation. This prevents subsequent authenticated requests, but cannot retract bytes already delivered or necessarily stop an in-progress stream. Read admission can cache group checks for up to 60 seconds. The server rechecks authorization before delivering cloud content and committing a new file. A restored backup disables all invitations and devices. See [operator setup](service/README.md#member-invitations).
+
+## Plugin updates
+
+The public XPI trusts the publisher of the GitHub release channel. Zotero requests a fixed HTTPS URL without a group or account ID in the URL. GitHub can observe normal network request metadata. The XPI digest checks package integrity against the published manifest. It cannot establish independent publisher identity if the release account is compromised. Protect release permissions, review the exact artifact, and use the native plugin settings to control automatic updates. Device and storage credentials stay out of these assets.
 
 ## Sponsored renewal and temporary files
 
@@ -21,7 +25,7 @@ Use only a private, verified per-attachment pin file. Membership of the cloud fo
 ## Service trust boundaries
 
 - The desktop stores its bearer in a local profile file. It is a secret. The service holds encrypted upstream keys and the decryption key on the same trusted host. Protect the operating-system account, disk and backups. Anyone who can read both the key file and database may recover those dedicated keys.
-- The service and OpenList see unencrypted PDF content. The storage provider sees content and object identifiers. The design does not provide end-to-end encryption or digital signatures for the PDFs. SHA-256 checks content against the trusted manifest.
+- The service and OpenList see unencrypted attachment content. The storage provider sees content and object identifiers. The design does not provide end-to-end encryption or digital signatures for shared files. SHA-256 checks content against the trusted manifest.
 - Official data sync carries bibliographic data, annotations and notes. Review any full-text sync settings before using sensitive material. Consult [Zotero sync documentation](https://www.zotero.org/support/sync). Use only files the group is permitted to share.
 - A public provider authorization or renewal service may process a provider refresh token. Review the configured driver and consent to that trust relationship separately. Use only one owner for rotating credentials.
 - Keep both servers on loopback. Use SSH or another independently secured transport to the trusted host. A local malicious process or a substitute loopback listener is outside the protection of plain HTTP. Never expose OpenList management ports or the manifest listener to the public internet.
@@ -30,6 +34,6 @@ Use only a private, verified per-attachment pin file. Membership of the cloud fo
 
 ## Reporting
 
-Use a private channel to the operator or maintainer. Include the PaperBridge version, platform, Zotero version and BuildID, the affected operation, expected result and a minimal reproduction using synthetic files. Exclude personal names, group IDs, paths, bearer tokens, keys, authorization pages, signed links, databases and PDF content. If an upstream key may have leaked, revoke it in the appropriate account, stop affected grants and check access history. See [recovery](docs/operations.md).
+Use a private channel to the operator or maintainer. Include the PaperBridge version, platform, Zotero version and BuildID, the affected operation, expected result and a minimal reproduction using synthetic files. Exclude personal names, group IDs, paths, bearer tokens, keys, authorization pages, signed links, databases and attachment content. If an upstream key may have leaked, revoke it in the appropriate account, stop affected grants and check access history. See [recovery](docs/operations.md).
 
 Do not post sensitive material to a public issue. An independently verified security review and authenticated production rollout are still pending.

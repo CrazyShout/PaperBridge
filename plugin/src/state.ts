@@ -116,7 +116,7 @@ export function validateState(state: State, config: Config, p: Host['PathUtils']
         typeof value !== 'string' || !/^[a-f0-9]{24}\.(?:0|[1-9][0-9]{0,15})$/.test(value))))
     throw new GateError('invalid_state');
   if (state.hints !== undefined) {
-    if (!isRecord(state.hints) || Object.keys(state.hints).length > 512) throw new GateError('invalid_state');
+    if (!isRecord(state.hints) || Object.keys(state.hints).length > (config.daily ? 2048 : 512)) throw new GateError('invalid_state');
     for (const [key, m] of Object.entries(state.hints)) {
       validateManifest(m,m,config.maxBytes);
       if (key !== identityKey(m) || m.storageNamespace !== config.storageNamespace)
@@ -145,7 +145,8 @@ export function validateState(state: State, config: Config, p: Host['PathUtils']
       ) ||
       (task.error !== undefined && (typeof task.error !== 'string' || !/^[a-z_]{1,64}$/.test(task.error))) ||
       (task.snapshot !== undefined &&
-        task.snapshot !== p.join(config.dataDir, 'group-cloud-sync', 'staging', task.operationId + '.pdf'))
+        ![...(config.daily ? ['.bin'] : []), '.pdf'].some((ext) =>
+          task.snapshot === p.join(config.dataDir, config.daily ? 'paperbridge-' + config.profileId : 'group-cloud-sync', 'staging', task.operationId + ext)))
     )
       throw new GateError('invalid_state');
     seen.add(task.operationId);
@@ -176,10 +177,10 @@ export function validateState(state: State, config: Config, p: Host['PathUtils']
       !id ||
       typeof file !== 'string' ||
       !state.manifests[key] ||
-      p.parent(file) !== p.join(config.dataDir, 'group-cloud-sync', 'conflicts') ||
+      p.parent(file) !== p.join(config.dataDir, config.daily ? 'paperbridge-' + config.profileId : 'group-cloud-sync', 'conflicts') ||
       !p.filename(file).startsWith(id[3] + '-') ||
       !uuid.test(p.filename(file).slice(9, -4)) ||
-      !file.endsWith('.pdf')
+      !file.endsWith(config.daily && state.manifests[key].mimeType !== 'application/pdf' ? '.bin' : '.pdf')
     )
       throw new GateError('invalid_state');
   }

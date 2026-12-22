@@ -21,11 +21,14 @@ docs/*
 # Historical operator scripts depend on the private pilot workspace.
 scripts/*
 !scripts/build.mjs
+!scripts/updates.mjs
+!scripts/native_update.py
 !scripts/package.py
 !scripts/package_source.py
 !scripts/provision_profile.py
 !scripts/fixture-server.mjs
 !scripts/make_fixtures.py
+!scripts/native_daily.py
 !scripts/native_smoke.py
 !scripts/native_pair.py
 !scripts/native_restart.py

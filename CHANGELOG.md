@@ -1,5 +1,19 @@
 # PaperBridge changes
 
+## 0.12.1 · Native updates and compatibility
+
+- Install the same XPI in a supported macOS or Windows Zotero 10.0.11 profile. This release includes the 0.12.0 daily-profile changes below.
+- Use Zotero's native updates, with a versioned release link and a SHA-256 digest. Check for available updates and see the current automatic update policy from Tools → PaperBridge.
+- Warn when Zotero reports a pending host update outside the audited build list. Newer host versions require review before support can be declared.
+- Install over an activated 0.12.0 XPI once. Keep the same profile, device grant and attachment cache. Do not copy credentials between machines.
+
+## 0.12.0 · Existing desktop profiles (local pilot)
+
+- Install one XPI on macOS and Windows and import a single-device invitation from Tools. The plugin manages its own restricted OpenSSH connection.
+- Match the current account and group before redirecting attachment transfers. Preserve the native settings, other libraries, and existing add-on wrappers.
+- Add single-file HTML snapshots and PNG, JPEG, GIF and WebP, including images embedded in notes. Legacy index clients receive PDF records only.
+- Keep existing PDF object paths. Operators may explicitly allow a closed-membership group by ID. Open membership remains unsupported.
+
 ## 0.11.1 · First public release
 
 - Install a dedicated macOS or Windows Zotero profile and import a one-use device invitation. Existing profiles retain their configured launchers.

@@ -8,6 +8,7 @@ export type Host = {
   setTimeout: typeof setTimeout;
   clearTimeout: typeof clearTimeout;
   rootURI: string;
+  pluginVersion?: string;
 };
 export type DriveConfig = {
   clientId: string;
@@ -23,6 +24,8 @@ export type WebDAVConfig = {
 };
 export type RelayConfig = { host:string; sshUser?:string; sshPort:number; hostKey:string; localPort:number; remotePort:number };
 export type Config = {
+  daily?: true;
+  inviteId?: string;
   relay?: RelayConfig;
   schemaVersion: 1;
   profileId: string;

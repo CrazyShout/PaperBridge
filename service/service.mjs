@@ -1,3 +1,4 @@
+import { formats, leaf, validPrefix } from './formats.mjs';
 import http from 'node:http';
 import { scheduleSponsor } from './sponsor.mjs';
 import { redeem } from './invite.mjs';
@@ -112,11 +113,11 @@ async function stageBody(req, config, metadata, committed, spool) {
     for await (const chunk of req) {
       length += chunk.length;
       if (length > expected || length > max) throw fail(413, 'invalid_size');
-      if (prefix.length < 5) prefix = Buffer.concat([prefix, chunk.subarray(0, 5 - prefix.length)]);
+      if (prefix.length < 256) prefix = Buffer.concat([prefix, chunk.subarray(0, 256 - prefix.length)]);
       hash.update(chunk);
       if (h) await h.writeFile(chunk);
     }
-    if (length !== expected || prefix.toString() !== '%PDF-' || hash.digest('hex') !== metadata.digest)
+    if (length !== expected || !validPrefix(prefix, metadata.mimeType) || hash.digest('hex') !== metadata.digest)
       throw fail(422, 'invalid_pdf_or_digest');
     if (h) await h.sync();
     complete = true;
@@ -141,13 +142,13 @@ async function stageBody(req, config, metadata, committed, spool) {
   if (committed) return null;
   if (existing && existing.size !== expected) throw fail(503, 'staging_corrupt');
   if (config.lowMemory) {
-    await verifySnapshot(file, { sizeBytes: expected, sha256: metadata.digest });
+    await verifySnapshot(file, { sizeBytes: expected, sha256: metadata.digest, mimeType: metadata.mimeType });
     return { file, created: !!h };
   }
   const bytes = await readFile(file);
   if (
     bytes.length !== expected ||
-    bytes.subarray(0, 5).toString() !== '%PDF-' ||
+    !validPrefix(bytes, metadata.mimeType) ||
     sha(bytes) !== req.headers['x-content-sha256']
   )
     throw fail(503, 'staging_corrupt');
@@ -170,16 +171,17 @@ function validateMetadata(req, config) {
     throw fail(413, 'pdf_over_limit');
   if (!Number.isSafeInteger(size) || size < 8 || size > (config.maxBytes ?? 67108864))
     throw fail(413, 'invalid_size');
-  if (req.headers['content-type'] && req.headers['content-type'].toLowerCase() !== 'application/pdf')
+  const mimeType = (req.headers['content-type'] ?? 'application/pdf').toLowerCase();
+  if (!formats.includes(mimeType))
     throw fail(415, 'unsupported_attachment');
-  return { digest, op, parent, size };
+  return { digest, op, parent, size, mimeType };
 }
 function verify(bytes, manifest) {
   if (!Buffer.isBuffer(bytes)) bytes = Buffer.from(bytes);
   if (
     bytes.length !== manifest.sizeBytes ||
     sha(bytes) !== manifest.sha256 ||
-    bytes.subarray(0, 5).toString() !== '%PDF-'
+    !validPrefix(bytes, manifest.mimeType)
   )
     throw fail(503, 'object_corrupt');
   return bytes;
@@ -266,6 +268,7 @@ export async function startService(config, injected = {}) {
   async function handle(req, res) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     const json = (value) => {
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify(value));
@@ -330,6 +333,7 @@ export async function startService(config, injected = {}) {
           groups,
           expiresAt: session.expiresAt,
           publicationIndex: 1,
+          attachmentFormats: formats,
           boundReads: 1,
           previousTokenSha256: store.previousHash(session.owner),
           maxBytes: config.maxBytes ?? 67108864,
@@ -372,7 +376,8 @@ export async function startService(config, injected = {}) {
           });
           check();
           if (allowed.userId !== session.userId) throw fail(403, 'identity_changed');
-          const entries = items.filter((m) => allowed.visible?.has(m.attachmentKey));
+          const entries = items.filter((m) => allowed.visible?.has(m.attachmentKey) &&
+            (m.mimeType === 'application/pdf' || req.headers['x-paperbridge-formats'] === '2'));
           if (items.length && !allowed.visible) throw fail(503, 'invalid_metadata');
           json({
             schemaVersion: 1,
@@ -433,6 +438,7 @@ export async function startService(config, injected = {}) {
               (typeof m.parentItemKey !== 'string' || !/^[A-Z0-9]{8}$/.test(m.parentItemKey)))
           )
             throw fail(503, 'invalid_metadata');
+          if (write && (m.mimeType ?? 'application/pdf') !== metadata.mimeType) throw fail(415, 'unsupported_attachment');
           if (write && m.parentItemKey !== parent) throw fail(403, 'attachment_unavailable');
         }
         if (
@@ -453,6 +459,10 @@ export async function startService(config, injected = {}) {
         }
         const started = performance.now();
         const reading = content === '/content';
+        const contentHeaders = (manifest) => {
+          res.setHeader('Content-Type', manifest.mimeType === 'application/pdf' ? manifest.mimeType : 'application/octet-stream');
+          res.setHeader('Content-Disposition', 'attachment');
+        };
         // Pass an oversized verified scratch file directly to the next
         // queued reader of the same item. No large object stays idle.
         let handoff = reading ? await acquire(res, !!binding, identity) : undefined;
@@ -498,7 +508,7 @@ export async function startService(config, injected = {}) {
                       ', recheck;dur=' +
                       Math.round(performance.now() - checked),
                   );
-                  res.setHeader('Content-Type', 'application/pdf');
+                  contentHeaders(cachedCandidate.manifest);
                   res.setHeader('Content-Length', String(hit.size));
                   await pipeline(blocks(hit.file, hit.size), res);
                 } finally {
@@ -516,7 +526,7 @@ export async function startService(config, injected = {}) {
           );
           if (content === '/metadata') {
             const { key, version, parentItemKey, hasOfficialFile } = inspected.metadata;
-            json({ key, version, parentItemKey, hasOfficialFile });
+            json({ key, version, parentItemKey, hasOfficialFile, mimeType: inspected.metadata.mimeType });
             return;
           }
           const admitted = performance.now();
@@ -562,7 +572,7 @@ export async function startService(config, injected = {}) {
               );
               checkSession(false);
               if (res.destroyed) return;
-              res.setHeader('Content-Type', 'application/pdf');
+              contentHeaders(entry.manifest);
               res.setHeader('Content-Length', String(entry.manifest.sizeBytes));
               res.setHeader('X-PaperBridge-Cache', cache.eligible(entry) ? 'miss' : 'bypass');
               await pipeline(blocks(file, slot.size), res);
@@ -582,7 +592,7 @@ export async function startService(config, injected = {}) {
           }
           await authorize(false, undefined, { fresh: true });
           checkSession(false);
-          res.setHeader('Content-Type', 'application/pdf');
+          contentHeaders(entry.manifest);
           res.setHeader('Content-Length', String(bytes.length));
           await new Promise((resolve) => {
             if (res.destroyed) return resolve();
@@ -612,9 +622,10 @@ export async function startService(config, injected = {}) {
           identity,
           sha256: metadata.digest,
           sizeBytes: metadata.size,
+          ...(metadata.mimeType !== 'application/pdf' ? { mimeType: metadata.mimeType } : {}),
           parentItemKey: metadata.parent,
         });
-        const object = `/${mountName(config)}/${config.storageNamespace}/${groupId}/${attachmentKey}/${metadata.op}/op.pdf`;
+        const object = `/${mountName(config)}/${config.storageNamespace}/${groupId}/${attachmentKey}/${metadata.op}/${leaf(metadata.mimeType)}`;
         const prior = store.operation(metadata.op);
         if (prior?.binding !== undefined && prior.binding !== binding) throw fail(409, 'operation_conflict');
         if (prior && (prior.object !== object || prior.identity !== identity))
@@ -642,10 +653,11 @@ export async function startService(config, injected = {}) {
           status: 'ready',
           sha256: metadata.digest,
           sizeBytes: metadata.size,
-          mimeType: 'application/pdf',
+          mimeType: metadata.mimeType,
         };
         if (existing) {
           if (
+            existing.manifest.mimeType !== manifest.mimeType ||
             existing.manifest.sha256 !== manifest.sha256 ||
             existing.manifest.sizeBytes !== manifest.sizeBytes ||
             existing.manifest.parentItemKey !== manifest.parentItemKey

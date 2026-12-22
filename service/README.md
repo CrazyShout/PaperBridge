@@ -1,5 +1,11 @@
 # PaperBridge manifest service
 
+## Daily desktop clients (0.12)
+
+Use the [XPI installation guide](../docs/installation.md). The service accepts stored PDF and single-file HTML, PNG, JPEG, GIF and WebP attachments. Embedded images require a parent item. It verifies the current Zotero metadata, signature, size and digest, serves non-PDF content as a binary attachment, and uses `op.bin` alongside the legacy `op.pdf` layout. Daily clients send `X-PaperBridge-Formats: 2` when checking the index. PDF-only clients keep their original feed.
+
+The default permits private groups. To opt into a closed-membership group, explicitly include its string ID in both `groups` and `closedMembershipGroups`. Members must still pass live roster and key checks. Open groups remain unsupported. Back up service state and configuration before upgrading. After any non-PDF publication, restoring the old binary alone would leave incompatible records.
+
 Use a trusted macOS or Linux host and Node.js 24.24.0. Windows Zotero can reach a Linux service under WSL. The service uses built-in Node modules, no npm runtime packages, and one SQLite writer per namespace. Only the operator should control its operating-system account, service files and provider mount.
 
 ## Deployment settings
@@ -96,7 +102,7 @@ As the service account, copy [request.example.json](request.example.json) to a p
 node service/cli.mjs invite "$private/config.json" "$private/request.json" "$private/device.paperbridge"
 ```
 
-The operator can issue and withdraw while the service runs. Save the printed invitation ID and deadline privately. Send only the individual file through an authenticated private channel. Its key and code stop admitting new devices after the first successful claim, at sponsor expiry or after 24 hours. Each device generates its own key and service secret. Delete all copies of the invitation after activation. The launcher uses the operating system's OpenSSH client and the pinned host key. It neither edits the user's SSH configuration nor requires a separate cloud client.
+The operator can issue and withdraw while the service runs. Save the printed invitation ID and deadline privately. Send only the individual file through an authenticated private channel. Its key and code stop admitting new devices after the first successful claim, at sponsor expiry or after 24 hours. Each device generates its own key and service secret. Delete all copies of the invitation after activation. The desktop plugin uses the operating system's OpenSSH client and the pinned host key. It neither edits the user's SSH configuration nor requires a separate cloud client.
 
 To cancel an unclaimed invitation or disable a device, put `{"inviteId":"ISSUED_UUID"}` into a private mode 0600 receipt and run the following.
 
@@ -131,12 +137,12 @@ After enrollment use `Authorization: Bearer <service session>` and the exact loo
 | --- | --- |
 | `POST /v1/activate` | With member mode enabled, exchanges a one-time code, matching identity fields, device public key and bearer digest for the device grant. |
 | `GET /v1/session` | Official user, namespace, group grants, expiry and size cap. Direct rotations also include the previous token digest for continuity checks. |
-| `GET /v1/groups/<id>/items/<key>/metadata` | Checked key, version, parent and a boolean indicating official file metadata. |
+| `GET /v1/groups/<id>/items/<key>/metadata` | Checked key, version, parent and a boolean indicating official file metadata. An omitted `mimeType` means PDF. Other types are explicit. |
 | `GET /v1/groups/<id>/items/<key>` | Schema 1, immutable revision 1, or `404 not_published`. |
-| `GET /v1/groups/<id>/items/<key>/content` | Verified PDF with exact Content-Length. Missing committed bytes return `503 object_missing`. |
-| `PUT /v1/groups/<id>/items/<key>` | PDF body, exact Content-Length, `X-Operation-ID` UUID, `X-Content-SHA256` and `X-Parent-Key`. The parent is empty for a top-level attachment. |
+| `GET /v1/groups/<id>/items/<key>/content` | Verified attachment with exact Content-Length. Missing committed bytes return `503 object_missing`. |
+| `PUT /v1/groups/<id>/items/<key>` | Stored attachment bytes, matching Content-Type, exact Content-Length, `X-Operation-ID` UUID, `X-Content-SHA256` and `X-Parent-Key`. The parent is empty for a top-level attachment. |
 
-A session can advertise `publicationIndex: 1` and `boundReads: 1`. Send `GET /v1/groups/<id>/changes?since=0` for the first page. Use the returned cursor for subsequent requests. Each response carries at most 24 filtered manifests, a cursor and a continuation flag. Empty pages may advance when candidates are no longer visible. The service allows two concurrent page checks. Bound PDF requests include `X-PaperBridge-Reader` (member ID, slash, namespace) and `X-PaperBridge-SHA256`. The bearer is still mandatory. The default wait limit is 20 seconds. See the cache section for the large-file pilot. The low-memory response reports separate admission, storage and recheck durations with `Server-Timing`, plus the waiting time with `X-PaperBridge-Queue-Ms`.
+A session can advertise `publicationIndex: 1` and `boundReads: 1`. Send `GET /v1/groups/<id>/changes?since=0` for the first page. Use the returned cursor for subsequent requests. Each response carries at most 24 filtered manifests, a cursor and a continuation flag. Empty pages may advance when candidates are no longer visible. The service allows two concurrent page checks. Bound attachment requests include `X-PaperBridge-Reader` (member ID, slash, namespace) and `X-PaperBridge-SHA256`. The bearer is still mandatory. The default wait limit is 20 seconds. See the cache section for the large-file pilot. The low-memory response reports separate admission, storage and recheck durations with `Server-Timing`, plus the waiting time with `X-PaperBridge-Queue-Ms`.
 
 Zotero calls are limited to `/keys/current`, group detail, bounded group item batches and group item detail under `https://api.zotero.org`. The key, membership, private group policy and item are checked independently. Read grants can be cached up to 60 seconds. Writes bypass the grant cache at admission and publication. A file download also rechecks authority after the provider read. Known denials invalidate cached grants for the key. A lost membership can still leave downloaded bytes on a device.
 
@@ -144,7 +150,7 @@ Official responses are bounded to 1 MiB and 15 seconds. The authority limits con
 
 ## Integrity and capacity
 
-Clients bind operations to one user, profile and attachment. The service records an owner, item, original parent, size and SHA-256 for each admitted operation. New cloud paths follow `/<openlistMount>/<namespace>/<group>/<attachment>/<operation UUID>/op.pdf`. Publication uses a synchronous upload, no overwrite, full verified readback, a fresh permission check and a SQLite transaction. Replays must present the original bytes. A wrong parent, different bytes or unverified provider result cannot replace a published manifest.
+Clients bind operations to one user, profile and attachment. The service records an owner, item, original parent, size and SHA-256 for each admitted operation. New cloud paths follow `/<openlistMount>/<namespace>/<group>/<attachment>/<operation UUID>/op.pdf` for PDFs and use `op.bin` for other formats. Publication uses a synchronous upload, no overwrite, full verified readback, a fresh permission check and a SQLite transaction. Replays must present the original bytes. A wrong parent, different bytes or unverified provider result cannot replace a published manifest.
 
 The default file limit is 64 MiB, with a configurable upper bound of 512 MiB. The default service staging quota is 512 MiB. OpenList API calls use a 60-second timeout. With a cap of 100 MiB or higher the upload and streaming download timeouts increase to 480 seconds. The default buffered mode may hold multiple bounded PDF copies simultaneously. Keep the limit low on small hosts. A successful new publication reclaims only the scratch it just created. Recovery candidates, failed cloud writes and preexisting files remain for review. There is no cloud delete or automatic garbage collector.
 

@@ -1,8 +1,10 @@
+import { stored } from './formats.mjs';
 import { safeFetch, fail, sha } from './common.mjs';
 const ORIGIN = 'https://api.zotero.org';
 export class ZoteroAuthority {
   constructor(config, { fetch: fetcher = globalThis.fetch, now = () => performance.now() } = {}) {
     this.groups = config.groups;
+    this.closedMembershipGroups = config.closedMembershipGroups ?? [];
     this.fetch = fetcher;
     this.now = now;
     this.cache = new Map();
@@ -75,10 +77,7 @@ export class ZoteroAuthority {
         throw fail(503, 'invalid_metadata');
       seen.add(record.key);
       if (
-        !d.deleted &&
-        d.itemType === 'attachment' &&
-        ['imported_file', 'imported_url'].includes(d.linkMode) &&
-        d.contentType === 'application/pdf'
+        stored(d)
       )
         visible.add(record.key);
     }
@@ -144,7 +143,10 @@ export class ZoteroAuthority {
         itemResponse = pair[1].value;
       } else if (!parallelRead) response = await this.json(key, path, context);
       const g = response.data;
-      if (!g || String(response.id ?? g.id) !== group || g.type !== 'Private')
+      const closed = g?.type === 'PublicClosed' && this.closedMembershipGroups.includes(group) &&
+        ['members','admins'].includes(g.fileEditing) && ['members','admins'].includes(g.libraryEditing) &&
+        ['members','all'].includes(g.libraryReading);
+      if (!g || String(response.id ?? g.id) !== group || !(g.type === 'Private' || closed))
         throw fail(403, 'permission_denied');
       // Official dataserver omits empty arrays; only an absent field means an empty list.
       const admins = Object.hasOwn(g, 'admins') ? g.admins : [],
@@ -168,10 +170,7 @@ export class ZoteroAuthority {
           !d ||
           record.key !== item ||
           d.key !== item ||
-          d.deleted ||
-          d.itemType !== 'attachment' ||
-          !['imported_file', 'imported_url'].includes(d.linkMode) ||
-          d.contentType !== 'application/pdf' ||
+          !stored(d) ||
           (parent !== undefined && (d.parentItem || null) !== parent)
         )
           throw fail(403, 'attachment_unavailable');
@@ -180,6 +179,7 @@ export class ZoteroAuthority {
           version: record.version,
           parentItemKey: d.parentItem || null,
           hasOfficialFile: !!(d.md5 || d.mtime),
+          ...(d.contentType !== 'application/pdf' ? { mimeType: d.contentType } : {}),
         };
       }
       const value = { userId, write: canWrite };

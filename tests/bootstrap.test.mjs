@@ -38,7 +38,7 @@ function fixture(start) {
   vm.runInContext(script, realm);
   return { realm, notices, debug };
 }
-test('an unconfigured personal profile gets no menu, warning or preference edit', async () => {
+test('bootstrap tolerates an inactive controller without warnings or preference edits', async () => {
   const { realm, notices } = fixture(async () => undefined);
   await realm.startup({ rootURI: 'resource://test/' });
   await realm.shutdown();

@@ -617,8 +617,8 @@ test('P3 startup rejects missing or mismatched account binding before installing
   await mkdir(profile);
   f.z.Profile = { dir: profile };
   f.z.DataDirectory = { dir: f.root };
-  f.z.version = '10.0.6';
-  f.h.Services.appinfo = { OS: 'Darwin', appBuildID: '20261007113827' };
+  f.z.version = '10.0.11';
+  f.h.Services.appinfo = { OS: 'Darwin', appBuildID: '20261216160235' };
   f.h.IOUtils.readJSON = async (p: string) => JSON.parse(await readFile(p, 'utf8'));
   const file = path.join(profile, 'group-cloud-sync.json');
   await writeFile(file, JSON.stringify({ ...f.c.config, expectedUserId: undefined }));
@@ -635,8 +635,8 @@ test('persisted operation traversal or outside snapshot is rejected before start
   await mkdir(profile);
   f.z.Profile = { dir: profile };
   f.z.DataDirectory = { dir: f.root };
-  f.z.version = '10.0.6';
-  f.h.Services.appinfo = { OS: 'Darwin', appBuildID: '20261007113827' };
+  f.z.version = '10.0.11';
+  f.h.Services.appinfo = { OS: 'Darwin', appBuildID: '20261216160235' };
   f.h.IOUtils.readJSON = async (p: string) => JSON.parse(await readFile(p, 'utf8'));
   await writeFile(path.join(profile, 'group-cloud-sync.json'), JSON.stringify(f.c.config));
   await writeFile(
@@ -1184,4 +1184,218 @@ test('a rejected transfer does not promote an index hint to a local file grant',
   assert.equal(f.c.state.manifests[key],undefined);
   assert.equal(f.moves(),0);
   await f.c.stop();
+});
+
+// Default desktop integration. IDs here are library-local, not group IDs.
+async function dailyHarness() {
+  const f = await harness(),
+    { c, z, h } = f;
+  c.config.daily = true;
+  z.Libraries = {
+    get: (id: number) => ({ libraryType: id === 1 ? 'user' : 'group', name: 'library-' + id }),
+  };
+  z.Groups.getGroupIDFromLibraryID = (id: number) => (id === 2 ? 123 : id === 3 ? 456 : false);
+  z.Groups.getLibraryIDFromGroupID = (id: number) => (id === 123 ? 2 : 3);
+  z.Notes = { ensureEmbeddedImagesAreAvailable: async () => true };
+  z.Sync.Runner.downloadFile = async (i: any, cb: any) => [i, cb];
+  z.Sync.Storage.Local.getEnabledForLibrary = (id: number, extra: any) => 'native-' + id + '-' + extra;
+  z.Sync.Storage.Mode.ZFS.prototype.uploadFile = async (...args: any[]) => args;
+  z.Sync.Storage.Mode.ZFS.prototype.downloadFile = async (...args: any[]) => args;
+  z.Prefs.set('sync.storage.groups.enabled', true);
+  const changes: string[] = [];
+  z.Prefs.set = (key: string) => changes.push(key);
+  h.Services.prefs.addObserver = () => assert.fail('daily mode observed global sync');
+  return { ...f, changes };
+}
+test('daily integration is per-account and per-group with no global preference writes', async () => {
+  const f = await dailyHarness(),
+    { c, z, item, changes } = f;
+  const local = z.Sync.Storage.Local,
+    proto = z.Sync.Storage.Mode.ZFS.prototype;
+  const original = local.getEnabledForLibrary;
+  await c.initialize();
+  assert.equal(local.getEnabledForLibrary(2), false);
+  for (const id of [1, 3]) {
+    assert.equal(local.getEnabledForLibrary(id, 9), 'native-' + id + '-9');
+    assert(!c.managed({ ...item, libraryID: id }));
+    for (const method of ['downloadFile', 'uploadFile']) {
+      const req = { libraryID: id, name: id + '/SOMEITEM' };
+      assert.deepEqual(await proto[method](req, 42), [req, 42]);
+      await assert.rejects(proto[method]({ name: '2/SOMEITEM' }), /official_group_transfer_blocked/);
+    }
+    assert.deepEqual(await z.Sync.Runner.downloadFile({ libraryID: id }, 9), [{ libraryID: id }, 9]);
+  }
+  assert.equal(c.managed(item), true);
+  f.setUser('77');
+  assert(!c.managed(item));
+  assert.equal(local.getEnabledForLibrary(2, 1), 'native-2-1');
+  await c.stop();
+  assert.equal(local.getEnabledForLibrary, original);
+  assert.deepEqual(changes, []);
+});
+test('later extensions retain their wrappers on shutdown and call through to the earlier owner', async () => {
+  const { c, z } = await dailyHarness();
+  await c.initialize();
+  const local = z.Sync.Storage.Local,
+    old = local.getEnabledForLibrary;
+  const later = (id: number) => old(id, 17);
+  local.getEnabledForLibrary = later;
+  assert.equal(later(2), false);
+  await c.stop();
+  assert.equal(local.getEnabledForLibrary, later);
+  assert.equal(later(2), 'native-2-17');
+});
+test('daily mode downloads missing images in the note only for the selected group', async () => {
+  const { c, z, item, changes } = await dailyHarness();
+  const image = {
+    ...item,
+    isPDFAttachment: () => false,
+    attachmentContentType: 'image/png',
+    getFilePathAsync: async () => false,
+  };
+  let fetched = 0;
+  z.Items.get = () => [image];
+  c.ensure = async () => {
+    fetched++;
+    return 'fixture.png';
+  };
+  await c.initialize();
+  for (const libraryID of [1, 3, 2])
+    assert(await z.Notes.ensureEmbeddedImagesAreAvailable({ libraryID, getAttachments: () => [1] }));
+  assert.equal(fetched, 1);
+  await z.Sync.Runner.downloadFile(image);
+  assert.equal(fetched, 2);
+  await c.stop();
+  assert.deepEqual(changes, []);
+});
+test('unconfigured daily profile gets onboarding only, no library guards or storage edits', async () => {
+  const { z, h, changes } = await dailyHarness();
+  z.Profile = { dir: '/fake' };
+  z.version = '10.0.11';
+  h.Services.appinfo = { OS: 'Darwin', appBuildID: '20261216160235' };
+  const local = z.Sync.Storage.Local,
+    fn = local.getEnabledForLibrary;
+  const module = await start(h);
+  assert.equal(typeof (module as any).connect, 'function');
+  await module?.stop();
+  assert.equal(local.getEnabledForLibrary, fn);
+  assert.deepEqual(changes, []);
+});
+test('daily profile checks attachment MIME and leaves local unpublished material usable', async () => {
+  const { c, item, file, bytes } = await dailyHarness();
+  await c.initialize();
+  await writeFile(file, bytes);
+  assert.equal(await c.ensure(item), file);
+  assert.equal(Object.keys(c.state.tasks).length, 0);
+  for (const contentType of ['text/html', 'image/png', 'image/jpeg', 'image/gif', 'image/webp']) {
+    const x = { ...item, isPDFAttachment: () => false, attachmentContentType: contentType };
+    assert(c.managed(x));
+    assert(!c.managed({ ...x, isStoredFileAttachment: () => false }));
+  }
+  assert(
+    !c.managed({ ...item, isPDFAttachment: () => false, attachmentContentType: 'application/octet-stream' }),
+  );
+  await c.stop();
+});
+test('daily mode verifies upstream MIME before a manual attachment upload', async () => {
+  const { c, item, file, bytes } = await dailyHarness();
+  await c.initialize();
+  await writeFile(file, bytes);
+  const metadata = c.transport.metadata.bind(c.transport);
+  c.transport.metadata = async (i) => ({ ...(await metadata(i)), mimeType: 'text/html' });
+  c.transport.publish = async () => assert.fail('wrong type must not be sent');
+  await assert.rejects(c.publish(item), /invalid_metadata/);
+  await c.stop();
+});
+test('manual snapshot publishing checks siblings and preserves the native file', async () => {
+  const { c, h, item, file, manifest } = await dailyHarness();
+  await c.initialize();
+  const bytes = Buffer.from('<!DOCTYPE html><html>test</html>');
+  item.isPDFAttachment = () => false;
+  item.attachmentContentType = 'text/html';
+  h.PathUtils.filename = path.basename;
+  await writeFile(file, bytes);
+  h.IOUtils.getChildren = async () => [file, file + '.images'];
+  await assert.rejects(c.publish(item), /snapshot_multiple/);
+  h.IOUtils.getChildren = async () => [file, path.join(path.dirname(file), '.zotero-ft-cache')];
+  const metadata = c.transport.metadata.bind(c.transport);
+  c.transport.metadata = async (i) => ({ ...(await metadata(i)), mimeType: 'text/html' });
+  let uploads = 0;
+  c.transport.publish = async (_id, snapshot, m) => {
+    assert.equal(m.mimeType, 'text/html');
+    assert(snapshot.endsWith('.bin'));
+    assert.deepEqual(await readFile(snapshot), bytes);
+    uploads++;
+    return { ...manifest, ...m };
+  };
+  await c.publish(item);
+  await c.publish(item);
+  assert.deepEqual(await readFile(file), bytes);
+  assert.equal(uploads, 1);
+  await c.stop();
+});
+test('daily mode preserves personal exports while rejecting an alias to a shared PDF', async () => {
+  const { c, z, item } = await dailyHarness();
+  const personal = { ...item, libraryID: 1 };
+  const directory = { path: '/storage' };
+  z.getStorageDirectory = () => directory;
+  z.Items.getAsync = async () => personal;
+  z.Items.getAll = async () => [item];
+  item.getFilePath = () => '/storage/ATTACH01/paper.pdf';
+  z.File = {
+    pathToFile: (name: string) => ({
+      path: name,
+      parent: { parent: { equals: (d: any) => name.startsWith(d.path + '/') } },
+      equals: (other: any) => other.path === name,
+    }),
+  };
+  c.files.canonicalPath = async (p) => (p === '/alias.pdf' ? item.getFilePath() : p);
+  z.PDFWorker.export = async (...args: any[]) => args;
+  await c.initialize();
+  const args = [2, '/exports/paper.pdf', false, undefined, false, 'other-extension'];
+  assert.deepEqual(await z.PDFWorker.export(...args), args);
+  await assert.rejects(z.PDFWorker.export(2, '/alias.pdf'), /immutable_pdf/);
+  await c.stop();
+});
+test('reading a local copy never acknowledges a pending manual upload', async () => {
+  const { c, file, item, bytes } = await dailyHarness();
+  await c.initialize();
+  await writeFile(file, bytes);
+  item.synced = false;
+  await assert.rejects(c.publish(item), /waiting_metadata/);
+  const task = Object.values(c.state.tasks)[0];
+  assert.equal(task.kind, 'upload');
+  assert.equal(await c.ensure(item), file);
+  assert.equal(task.state, 'waiting_metadata');
+  assert.equal(task.kind, 'upload');
+  await c.stop();
+});
+test('daily manual PDF publication accepts the service default and preserves the attachment key', async () => {
+  const { c, file, item, bytes, manifest } = await dailyHarness();
+  await c.initialize();
+  await writeFile(file, bytes);
+  let sent = 0;
+  c.transport.publish = async (id, snapshot, m, _op, check) => {
+    check?.();
+    assert.deepEqual(id, c.identity(item));
+    assert.deepEqual(m, manifest);
+    assert.deepEqual(await readFile(snapshot), bytes);
+    sent++;
+    return manifest;
+  };
+  assert.deepEqual(await c.publish(item), manifest);
+  assert.equal(sent, 1);
+  assert.deepEqual(c.state.manifests[identityKey(manifest)], manifest);
+  assert.equal(Object.values(c.state.tasks)[0].state, 'ready');
+  await c.stop();
+});
+test('missing upstream MIME can never authorize a non-PDF attachment', async () => {
+  const { c, item, file } = await dailyHarness();
+  await c.initialize();
+  item.isPDFAttachment = () => false;
+  item.attachmentContentType = 'image/png';
+  await writeFile(file, Buffer.from('89504e470d0a1a0a', 'hex'));
+  c.transport.publish = async () => assert.fail('untyped image must not be sent');
+  await assert.rejects(c.publish(item), /invalid_metadata/);
+  await c.stop();
 });

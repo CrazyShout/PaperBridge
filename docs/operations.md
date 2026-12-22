@@ -2,6 +2,23 @@
 
 This runbook assumes a trusted operator and the private directory from [service setup](../service/README.md). All paths passed to the CLI must be absolute. The host must have one current OpenList credential owner and one writer for each namespace. Use a dedicated test group until the release has passed a fresh authenticated exercise.
 
+## Stable updates
+
+Use the [Zotero update manifest format](https://www.zotero.org/support/dev/zotero_7_for_developers#updaterdf_updatesjson) and [GitHub latest release asset link](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases). Keep the extension ID and the HTTPS feed URL stable. A fork needs its own ID, update source and release checks before distribution.
+
+1. Update package, lockfile and plugin versions together. Review the runtime build list and version bounds before supporting a new Zotero build. Keep the feed bounds and package bounds identical. Run the [native checks](../tests/README.md) on the exact candidate.
+2. Run `npm run release:local` from the clean reviewed commit. The build produces `dist/updates.json` from the exact packaged XPI. Verification checks the version, host range, download URL, extension ID and digest. Rebuild the source ZIP, compare outputs and wait for CI to pass on the same commit.
+3. Create a draft for the matching version tag. Upload the versioned XPI, source ZIP, `updates.json` and `SHA256SUMS.txt`. Check draft bytes before setting the release as latest. Keep private deployment information, member guides with real group IDs and invitations outside the release. Publish only after review.
+4. Confirm public access through the stable URL and verify a clean native update using `--published`. Every latest stable release needs the same asset name for `updates.json`. Leave prereleases outside this channel. If a fix is needed, publish a higher, tested version. Never replace bytes under a published version.
+
+The desktop feed cannot update the private service. Upgrade and back up the service separately before relying on new server features. The 0.12 desktop requires a service that advertises multi-format support.
+
+## Daily profile deployments
+
+Use the [daily XPI instructions](installation.md) on each member's existing desktop. Back up the profile’s `paperbridge` directory and its corresponding `paperbridge-<profileId>` journal in the data directory alongside the Zotero library. Keep invitations, device keys and backups private. A lost activation response can be recovered by importing the same valid invitation on the original profile. Check the device record before reissuing. Revoke an abandoned enrollment.
+
+After the first non-PDF publication, keep service and database versions together. An older PDF-only server cannot validate the new records. Do not roll back to an earlier database across new publications without preserving and reconciling the later objects.
+
 ## Sponsored devices in 0.11.0
 
 Use the [operator options](../service/README.md#automatic-renewal-and-read-cache) to enable automatic renewal. The scheduler runs in the manifest writer. It uses the dedicated server-side key already registered for the administrator. No additional plaintext key file or desktop login is needed. Check the `sponsor` section of `status` for `result`, `checkedAt`, `expiresAt` and `due`. A successful renewal does not change legacy direct login deadlines. Direct-session warnings are separate. A failed renewal leaves its old deadline intact and the service will retry while still valid. For `sponsor_attention`, check network, administrator role, key scope, clock and duplicate enrollments. If expired, perform the manual renewal below on the original registration. A restore clears all device leases. No automatic renewal recreates a revoked device.
@@ -67,7 +84,7 @@ The command preserves manifests, other enrollments, cached copies and provider f
 node service/cli.mjs backup "$config" "$private/archive-001"
 ```
 
-3. Store this backup in protected encrypted storage. It contains SQLite, the decryption key, staging and a SHA-256 inventory. The inventory detects accidental corruption. Keep an independent trusted copy of the inventory to detect replacement. **The archive excludes your cloud PDFs, OpenList data, provider credentials, session JSON, client data and the service config.** Back those up separately. Never share the archive in an issue.
+3. Store this backup in protected encrypted storage. It contains SQLite, the decryption key, staging and a SHA-256 inventory. The inventory detects accidental corruption. Keep an independent trusted copy of the inventory to detect replacement. **The archive excludes your cloud attachments, OpenList data, provider credentials, session JSON, client data and the service config.** Back those up separately. Never share the archive in an issue.
 4. Restore to a fresh directory, away from the live state. The command compares the inventory, verifies copied bytes, checks SQLite references and verifies encrypted key material. It rotates the restored epoch and expires the restored sessions. It never switches the running service to the new directory.
 
 ```sh
@@ -81,7 +98,7 @@ node service/cli.mjs restore "$config" "$private/archive-001" "$private/restored
 
 - Record the exact plugin, Node, Zotero BuildID, OpenList version, mount name and package checksums. Prepare local backups first. Do not change provider ownership, namespace, application version and service version simultaneously.
 - Upgrade the service in a parallel code directory with its original state preserved. Use a disposable restored copy for local integrity checks before any cutover. Test a dedicated profile using manual publication first.
-- Update one desktop at a time with its isolated profile closed. Keep the previous XPI, configuration and matching state snapshot. Never downgrade a user database to force older software to open it.
+- Update one desktop at a time. Finish pending work, back up the current profile, and install the reviewed XPI from Tools → Plugins. Keep the previous XPI, configuration and matching state snapshot. Never downgrade a user database to force older software to open it.
 - If rollback is needed, stop writers, reconcile every new object and operation since the snapshot, and preserve the newest credentials. A prior binary may not understand new blocked states or credential rotations. Prove recovery on a copy before activating a rollback.
 - The [macOS template](../deploy/macos/README.md) is optional. WSL hosting depends on Windows availability and SSH reachability. Verify logon, reboot, sleep and wake separately during an approved maintenance window. Background service configuration alone does not establish continuous availability.
 

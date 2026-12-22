@@ -518,3 +518,36 @@ test('custom mount is used for publication, retrieval and record auditing', asyn
   for (const memberUser of ['-oProxy', 'root', 'a@b', 'user name', ''])
     assert.throws(() => configCheck({ ...f.c, memberUser }), /invalid_member_user/);
 });
+for (const [mimeType,body] of [
+  ['text/html',Buffer.from('<!DOCTYPE html><html><body>snapshot</body></html>')],
+  ['image/png',Buffer.from('89504e470d0a1a0a0000000d49484452','hex')],
+  ['image/jpeg',Buffer.from('ffd8ffdb0102030405','hex')],
+  ['image/gif',Buffer.from('GIF89a0000')],
+  ['image/webp',Buffer.from('RIFF1234WEBP')],
+]) test('stored file type is checked against Zotero and read back safely: '+mimeType,async t=>{
+  const f=await fixture(t,{readCacheBytes:4096})
+  const root='http://127.0.0.1:'+f.s.port+'/v1/groups/123'
+  const send=(data,type=mimeType)=>fetch(root+'/items/FILE0001',{method:'PUT',headers:{
+    ...f.headers,'Content-Type':type,'X-Content-SHA256':sha(data),'X-Operation-ID':randomUUID()},body:data})
+  assert.equal((await send(body)).status,415)
+  const prior=f.authority.inspect
+  f.authority.inspect=async(...args)=>{
+    const r=await prior(...args);r.metadata.mimeType=mimeType;r.visible=new Set(['FILE0001']);return r
+  }
+  assert.equal((await send(Buffer.alloc(body.length))).status,422)
+  const pub=await send(body)
+  assert.equal(pub.status,200)
+  assert.equal((await pub.json()).mimeType,mimeType)
+  assert.equal(f.state.puts,1)
+  assert.equal(f.state.reads,1)
+  assert.match([...f.state.objects.keys()][0],/\/op\.bin$/)
+  const legacy=await fetch(root+'/changes?since=0',{headers:f.headers})
+  assert.equal((await legacy.json()).entries.length,0)
+  const current=await fetch(root+'/changes?since=0',{headers:{...f.headers,'X-PaperBridge-Formats':'2'}})
+  assert.equal((await current.json()).entries[0].mimeType,mimeType)
+  const res=await f.get(undefined,true)
+  assert.equal(res.status,200)
+  assert.equal(res.headers.get('content-type'),'application/octet-stream')
+  assert.deepEqual(Buffer.from(await res.arrayBuffer()),body)
+  assert.equal((await import('../integrity.mjs')).auditRecords(f.s.store.db,f.c).invalidOperations,0)
+})

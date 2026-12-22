@@ -17,8 +17,10 @@ export class ZoteroGuards {
       z.Items,
       'merge',
       (original) =>
-        function (this: any, master: any, others: any[]) {
-          return guards.mergePreservingAttachments(master, others, () => original.call(this, master, others));
+        function (this: any, master: any, others: any[], ...args: any[]) {
+          return guards.mergePreservingAttachments(master, others, () =>
+            original.call(this, master, others, ...args),
+          );
         },
     );
     // A direct native module call must never silently coalesce managed keys or
@@ -40,15 +42,20 @@ export class ZoteroGuards {
       z.Sync.Data.Local,
       '_saveObjectFromJSON',
       (original) =>
-        async function (this: any, obj: any, json: any, options: any) {
+        async function (this: any, obj: any, json: any, options: any, ...rest: any[]) {
           const queue = options?.notifierQueue;
-          if (!c.isRunning || !queue || typeof queue !== 'object')
-            return original.call(this, obj, json, options);
+          if (
+            !c.isRunning ||
+            (c.config.daily && !c.scopedLibrary(obj?.libraryID)) ||
+            !queue ||
+            typeof queue !== 'object'
+          )
+            return original.call(this, obj, json, options, ...rest);
           const queues = remoteSaves.get(obj) || new Map<object, number>();
           queues.set(queue, (queues.get(queue) || 0) + 1);
           remoteSaves.set(obj, queues);
           try {
-            return await original.call(this, obj, json, options);
+            return await original.call(this, obj, json, options, ...rest);
           } finally {
             const count = queues.get(queue) || 0;
             if (count <= 1) queues.delete(queue);
@@ -61,9 +68,13 @@ export class ZoteroGuards {
       z.Sync.Storage.Local,
       'getEnabledForLibrary',
       (original) =>
-        function (this: any, id: number) {
-          if (c.isRunning && z.Libraries.get(id)?.libraryType === 'group') return false;
-          return original.call(this, id);
+        function (this: any, id: number, ...args: any[]) {
+          if (
+            c.isRunning &&
+            (c.config.daily ? c.scopedLibrary(id) : z.Libraries.get(id)?.libraryType === 'group')
+          )
+            return false;
+          return original.call(this, id, ...args);
         },
     );
     for (const name of ['uploadFile', 'downloadFile']) {
@@ -71,11 +82,47 @@ export class ZoteroGuards {
         z.Sync.Storage.Mode.ZFS.prototype,
         name,
         (original) =>
-          async function (this: any, req: any) {
-            const item = z.Sync.Storage.Utilities.getItemFromRequest(req);
-            if (c.isRunning && item?.library.libraryType === 'group')
-              throw new GateError('official_group_transfer_blocked');
-            return original.call(this, req);
+          async function (this: any, req: any, ...args: any[]) {
+            if (c.isRunning) {
+              const libraryID = Number(req?.libraryID || req?.name?.split('/')?.[0]);
+              const blocked = c.config.daily
+                ? c.scopedLibrary(libraryID)
+                : z.Sync.Storage.Utilities.getItemFromRequest(req)?.library.libraryType === 'group';
+              if (blocked) throw new GateError('official_group_transfer_blocked');
+            }
+            return original.call(this, req, ...args);
+          },
+      );
+    }
+    if (c.config.daily) {
+      // Embedded note images have a separate entry point which first checks
+      // the native library flag. Resolve only the selected note's missing images.
+      this.patches.wrap(
+        z.Notes,
+        'ensureEmbeddedImagesAreAvailable',
+        (original) =>
+          async function (this: any, note: any, ...args: any[]) {
+            if (c.scopedLibrary(note?.libraryID)) {
+              try {
+                for (const image of z.Items.get(note.getAttachments())) {
+                  if (c.managed(image) && !(await image.getFilePathAsync())) await c.ensure(image);
+                }
+              } catch {
+                return false;
+              }
+            }
+            return original.call(this, note, ...args);
+          },
+      );
+      this.patches.wrap(
+        z.Sync.Runner,
+        'downloadFile',
+        (original) =>
+          async function (this: any, item: any, ...args: any[]) {
+            if (!c.scopedLibrary(item?.libraryID)) return original.call(this, item, ...args);
+            if (!c.managed(item)) throw new GateError('unsupported_attachment');
+            await c.ensure(item);
+            return { localChanges: true };
           },
       );
     }
@@ -94,28 +141,40 @@ export class ZoteroGuards {
       z.PDFWorker,
       'import',
       (original) =>
-        async function (this: any, id: number, priority: any, password: any, transfer: any) {
+        async function (this: any, id: number, priority: any, password: any, transfer: any, ...rest: any[]) {
           const item = await z.Items.getAsync(id);
           if (c.isRunning && c.managed(item)) {
             if (transfer) throw new GateError('immutable_pdf');
             await c.verify(item);
           }
-          return original.call(this, id, priority, password, transfer);
+          return original.call(this, id, priority, password, transfer, ...rest);
         },
     );
     this.patches.wrap(
       z.PDFWorker,
       'export',
       (original) =>
-        async function (this: any, id: number, path: string, priority: any, password: any, transfer: any) {
+        async function (
+          this: any,
+          id: number,
+          path: string,
+          priority: any,
+          password: any,
+          transfer: any,
+          ...rest: any[]
+        ) {
           if (c.isRunning) {
             const item = await z.Items.getAsync(id);
             if (c.managed(item)) {
               if (transfer) throw new GateError('annotation_transfer_blocked');
               await c.verify(item);
             }
-            // Exporting another PDF must not overwrite any managed attachment, either.
-            const target = z.File.pathToFile(await c.files.canonicalPath(path));
+            // Canonicalize the destination *before* deciding that an export
+            // is unrelated. A symlink outside storage can name a shared PDF.
+            const external = c.config.daily && !c.managed(item);
+            const target = z.File.pathToFile(await c.files.canonicalPath(path, external));
+            if (external && !target.parent?.parent?.equals(z.getStorageDirectory()))
+              return original.call(this, id, path, priority, password, transfer, ...rest);
             for (const groupId of c.config.groupIds) {
               const libraryId = z.Groups.getLibraryIDFromGroupID(Number(groupId));
               if (!libraryId) continue;
@@ -129,7 +188,7 @@ export class ZoteroGuards {
               }
             }
           }
-          return original.call(this, id, path, priority, password, transfer);
+          return original.call(this, id, path, priority, password, transfer, ...rest);
         },
     );
     this.patches.wrap(
@@ -147,7 +206,9 @@ export class ZoteroGuards {
       z.Item.prototype,
       '_saveData',
       (original) =>
-        async function (this: any, env: any) {
+        async function (this: any, env: any, ...rest: any[]) {
+          if (!c.isRunning || (c.config.daily && !c.scopedLibrary(this.libraryID)))
+            return original.call(this, env, ...rest);
           const remote = remoteSaves.get(this)?.has(env.options.notifierQueue);
           const changed = this._changed || {},
             primary = Object.keys(changed.primaryData || {});
@@ -163,23 +224,24 @@ export class ZoteroGuards {
             c.managed(this.parentItem)
           )
             await c.verify(this.parentItem);
-          return original.call(this, env);
+          return original.call(this, env, ...rest);
         },
     );
     this.patches.wrap(
       z.Item.prototype,
       '_eraseData',
       (original) =>
-        async function (this: any, env: any) {
+        async function (this: any, env: any, ...rest: any[]) {
           if (
             c.isRunning &&
             this.isAnnotation() &&
+            (!c.config.daily || c.scopedLibrary(this.libraryID)) &&
             !env.options.skipDeleteLog &&
             !this.parentItem?.deleted &&
             c.managed(this.parentItem)
           )
             await c.verify(this.parentItem);
-          return original.call(this, env);
+          return original.call(this, env, ...rest);
         },
     );
     for (const method of ['open', 'openPreview']) {
@@ -200,6 +262,14 @@ export class ZoteroGuards {
   }
   guardReader(reader: any) {
     if (this.readerPatches.has(reader)) return;
+    if (this.controller.config.daily) {
+      try {
+        const item = this.controller.h.Zotero.Items.get(reader.itemID);
+        if (!this.controller.managed(item)) return;
+      } catch {
+        return;
+      }
+    }
     // Closed reader tabs can be collected without waiting for plugin shutdown.
     const patches = new Patches();
     this.readerPatches.set(reader, patches);
@@ -220,6 +290,7 @@ export class ZoteroGuards {
   async mergePreservingAttachments(master: any, others: any[], merge: () => any) {
     const c = this.controller;
     if (!c.isRunning || !master?.isRegularItem?.() || !Array.isArray(others)) return merge();
+    if (c.config.daily && !c.scopedLibrary(master.libraryID)) return merge();
     const attachments: any[] = [];
     for (const parent of others) {
       if (parent.libraryID !== master.libraryID) throw new GateError('group_removed');

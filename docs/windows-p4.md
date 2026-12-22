@@ -1,3 +1,5 @@
+> 此页记录旧版独立启动器。0.12 起请按[日常 Zotero 安装指南](README.zh-CN.md)直接安装 XPI。
+
 # PaperBridge 0.11.1 · Windows 11 x64
 
 本版本使用平台安装包。单独的 XPI 不含邀请向导或自动连接功能。向导使用 Windows 自带的 OpenSSH 客户端，不依赖 WSL。若提示 `ssh_missing`，在 Windows 设置中搜索「可选功能」，添加「OpenSSH 客户端」。安装器下载并核对独立的官方 Zotero 10.0.11，也可将已核验的官方 ZIP 放在解压目录。

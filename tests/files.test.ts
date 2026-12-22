@@ -29,6 +29,8 @@ test('export path canonicalization handles a new file and resolves existing dire
   await mkdir(folder); await symlink(folder, path.join(root, 'alias'));
   const files = new Files(host(), 1024);
   assert.equal(await files.canonicalPath(path.join(root, 'alias', 'new.pdf')), path.join(folder, 'new.pdf'));
+  assert.equal(await files.canonicalPath(path.join(root, 'alias', 'my:export.pdf'), true), path.join(folder, 'my:export.pdf'));
+  await assert.rejects(files.canonicalPath(path.join(root, 'alias', 'my:export.pdf')), /unsafe_filename/);
   await writeFile(path.join(folder, 'protected.pdf'), '%PDF-1.7');
   assert.equal(await files.canonicalPath(path.join(root, 'alias', 'protected.pdf')), path.join(folder, 'protected.pdf'));
 });

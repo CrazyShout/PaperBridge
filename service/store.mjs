@@ -275,7 +275,8 @@ export class Store {
       const existing = this.manifest(identity);
       if (
         existing &&
-        (existing.manifest.sha256 !== manifest.sha256 ||
+        (existing.manifest.mimeType !== manifest.mimeType ||
+          existing.manifest.sha256 !== manifest.sha256 ||
           existing.manifest.sizeBytes !== manifest.sizeBytes ||
           existing.manifest.parentItemKey !== manifest.parentItemKey)
       )

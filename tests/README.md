@@ -2,6 +2,14 @@
 
 Use a clean checkout or extracted source with `npm ci --ignore-scripts` and `npm run check`. The automated suite uses temporary files, SQLite, loopback listeners and simulated upstream dependencies. It runs without Zotero credentials or a provider account. See the [results and limits](../docs/validation.md).
 
+## Native plugin updates
+
+On macOS with Python 3.9+, OpenSSL 3+ and a trusted copy of Zotero, run `npm run build` followed by `python3 -B scripts/native_update.py --executable PATH_TO_ZOTERO_BINARY --previous PATH_TO_TRUSTED_OLDER_XPI`. Use only trusted packages. The test uses a signed-out temporary profile per case, a local HTTPS server and an ephemeral test CA inside that profile. It changes only the old fixture's update URL and serves the actual candidate XPI unchanged. An observer verifies host rejection of an incompatible release, hash rejection and native background installation. It also checks a synthetic personal attachment, a profile marker and the group sync preference. Append `--published` after publication to verify the GitHub channel and check that the installed version is not offered again. An unmodified 0.12.0 cannot update itself from its placeholder URL.
+
+## In-place group routing
+
+Run `npm run build`, then `python3 -B scripts/native_daily.py --executable PATH_TO_ZOTERO_BINARY` on macOS or Windows. Use a trusted, supported executable. The runner starts a disposable headless profile and replaces only the test XPI's bootstrap. It checks compiled plugin behavior with two synthetic groups and a personal library. It exercises native device key generation without connecting to a server. Test real enrollment and live cloud transfers separately.
+
 ## Native desktop
 
 Only use a trusted, reviewed Zotero binary and a new private scratch area. Close any other instances of the same test application. Never supply real accounts to these drivers. On macOS use an isolated copy of an audited Zotero app.

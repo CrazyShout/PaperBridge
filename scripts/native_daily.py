@@ -1,0 +1,60 @@
+"""Native daily integration checks. No account, private invite, or service required."""
+import argparse
+import base64
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import zipfile
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def run(executable, root):
+    profile = root / "profile"
+    extensions = profile / "extensions"
+    extensions.mkdir(parents=True)
+    (root / "data").mkdir()
+    (root / "fixture-only").touch()
+    shutil.copyfile(REPO / "tests/fixtures/plain.pdf", root / "sample.pdf")
+    (root / "sample.html").write_text("<!doctype html><html><body>PaperBridge fixture</body></html>")
+    (root / "sample.png").write_bytes(base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+    ))
+    version = json.loads((REPO / "plugin/manifest.json").read_bytes())["version"]
+    xpi = REPO / "dist" / ("PaperBridge-" + version + ".xpi")
+    test_xpi = extensions / "paperbridge@local.research.xpi"
+    with zipfile.ZipFile(xpi) as src, zipfile.ZipFile(test_xpi, "w", zipfile.ZIP_DEFLATED) as dst:
+        for name in src.namelist():
+            data = (REPO / "tests/native-daily.js").read_bytes() if name == "bootstrap.js" else src.read(name)
+            dst.writestr(name, data)
+    with zipfile.ZipFile(xpi) as src, zipfile.ZipFile(test_xpi) as dst:
+        if src.read("plugin.js") != dst.read("plugin.js"):
+            raise RuntimeError("Bundled plugin changed")
+    prefs = {
+        "extensions.zotero.useDataDir": True, "extensions.zotero.dataDir": str(root / "data"),
+        "extensions.zotero.httpServer.enabled": False, "extensions.zotero.sync.storage.groups.enabled": True,
+        "extensions.zotero.sync.autoSync": False, "extensions.zotero.automaticScraperUpdates": False,
+        "extensions.zotero.sync.reminder.setUp.enabled": False, "extensions.zotero.firstRun2": False,
+        "extensions.zoteroMacWordIntegration.skipInstallation": True,
+        "extensions.zoteroWinWordIntegration.skipInstallation": True,
+        "extensions.zoteroOpenOfficeIntegration.skipInstallation": True,
+        "extensions.autoDisableScopes": 0, "extensions.startupScanScopes": 1,
+    }
+    (profile / "user.js").write_text("".join(
+        "user_pref(" + json.dumps(k) + ", " + json.dumps(v) + ");\n" for k, v in prefs.items()))
+    subprocess.run([str(executable), "-headless", "-no-remote", "-profile", str(profile)],
+                   cwd=executable.parent, capture_output=True, check=True, timeout=90)
+    report = json.loads((root / "native.json").read_bytes())
+    print(json.dumps(report))
+    if report.get("result") != "pass" or len(report.get("checks", [])) != 22:
+        raise RuntimeError("Incomplete native checks")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--executable", type=Path, required=True)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="paperbridge-daily-") as scratch:
+        run(args.executable.resolve(strict=True), Path(scratch).resolve())

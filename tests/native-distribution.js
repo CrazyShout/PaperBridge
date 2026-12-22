@@ -33,7 +33,8 @@ async function startup() {
       const id = 'paperbridge@local.research';
       const addon = await AddonManager.getAddonByID(id);
       const verifyInert = async () => {
-        check(!Zotero.getMainWindow().document.getElementById('paperbridge-menu'), 'unexpected_menu');
+        check(!!Zotero.getMainWindow().document.getElementById('paperbridge-import') === !!(await AddonManager.getAddonByID(id))?.isActive, 'onboarding_visibility');
+        check(!Zotero.getMainWindow().document.getElementById('paperbridge-activity'), 'unconfigured_guard');
         check(Zotero.Prefs.get('sync.storage.groups.enabled') === true, 'preference_changed');
         check(!(await IOUtils.exists(PathUtils.join(f.data, 'group-cloud-sync'))), 'unexpected_state');
       };

@@ -29,6 +29,10 @@ export function configCheck(c) {
     c.groups.some((g) => typeof g !== 'string' || !/^[1-9][0-9]{0,14}$/.test(g))
   )
     throw fail(400, 'invalid_configuration');
+  if (c.closedMembershipGroups !== undefined && (!Array.isArray(c.closedMembershipGroups) ||
+      c.closedMembershipGroups.some(id=>!c.groups.includes(id)) ||
+      new Set(c.closedMembershipGroups).size!==c.closedMembershipGroups.length))
+    throw fail(400,'invalid_closed_membership_groups');
   mountName(c);
   if (c.memberUser !== undefined) checkMemberUser(c.memberUser);
   if (

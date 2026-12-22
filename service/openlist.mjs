@@ -1,3 +1,4 @@
+import { validPrefix } from './formats.mjs';
 import { request } from 'node:http';
 import { createReadStream } from 'node:fs';
 import { verifyStream } from './spool.mjs';
@@ -29,7 +30,7 @@ export class OpenListBackend {
       !/^[1-9][0-9]{0,14}$/.test(parts[3]) ||
       !/^[A-Z0-9]{8}$/.test(parts[4]) ||
       !uuid.test(parts[5]) ||
-      parts[6] !== 'op.pdf'
+      !['op.pdf', 'op.bin'].includes(parts[6])
     )
       throw fail(400, 'unsafe_cloud_path');
     return parts;
@@ -79,7 +80,7 @@ export class OpenListBackend {
     if (r.code === 200 && r.data && !r.data.is_dir) return r.data;
     const parent = object.slice(0, object.lastIndexOf('/')),
       entries = await this.listing(parent, context);
-    if (entries.some((x) => x.name === 'op.pdf')) throw fail(503, 'cloud_ambiguous');
+    if (entries.some((x) => x.name === 'op.pdf' || x.name === 'op.bin')) throw fail(503, 'cloud_ambiguous');
     return null;
   }
   async signedProxy(object, context) {
@@ -140,7 +141,7 @@ export class OpenListBackend {
     if (
       bytes.length !== expected.sizeBytes ||
       sha(bytes) !== expected.sha256 ||
-      bytes.subarray(0, 5).toString() !== '%PDF-'
+      !validPrefix(bytes, expected.mimeType)
     )
       throw fail(503, 'cloud_readback_mismatch');
   }
@@ -184,7 +185,7 @@ export class OpenListBackend {
       'put',
       body,
       {
-        'Content-Type': 'application/pdf',
+        'Content-Type': object.endsWith('/op.pdf') ? 'application/pdf' : 'application/octet-stream',
         'File-Path': encodeURIComponent(object),
         'Content-Length': String(length),
         Overwrite: 'false',

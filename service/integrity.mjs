@@ -1,3 +1,4 @@
+import { formats, leaf } from './formats.mjs';
 import { fail, uuid, mountName } from './common.mjs';
 
 const attachment = /^[A-Z0-9]{8}$/;
@@ -23,7 +24,7 @@ export function verifyRecord(config, identity, manifest, object) {
     parts[3] !== manifest.groupId ||
     parts[4] !== manifest.attachmentKey ||
     !uuid.test(parts[5]) ||
-    parts[6] !== 'op.pdf' ||
+    !formats.includes(manifest.mimeType) || parts[6] !== leaf(manifest.mimeType) ||
     identity !== manifest.groupId + '/' + manifest.attachmentKey ||
     manifest.storageNamespace !== namespace ||
     manifest.zoteroAPIOrigin !== 'https://api.zotero.org' ||
@@ -32,7 +33,6 @@ export function verifyRecord(config, identity, manifest, object) {
     manifest.contentRevision !== 1 ||
     manifest.manifestRevision !== 1 ||
     manifest.status !== 'ready' ||
-    manifest.mimeType !== 'application/pdf' ||
     !Number.isSafeInteger(manifest.sizeBytes) ||
     manifest.sizeBytes < 8 ||
     typeof manifest.sha256 !== 'string' ||
@@ -73,7 +73,7 @@ export function auditRecords(db, config) {
         !validIdentity(op.identity) ||
         binding.identity !== op.identity ||
         op.object !==
-          '/' + mountName(config) + '/' + namespace + '/' + op.identity + '/' + op.id + '/op.pdf' ||
+          '/' + mountName(config) + '/' + namespace + '/' + op.identity + '/' + op.id + '/' + leaf(binding.mimeType ?? 'application/pdf') ||
         !uuid.test(binding.owner) ||
         !group.test(binding.userId) ||
         !Number.isSafeInteger(binding.sizeBytes) ||
@@ -86,6 +86,7 @@ export function auditRecords(db, config) {
         const m = JSON.parse(op.manifest);
         if (
           live.get(op.identity)?.json !== op.manifest ||
+          m.mimeType !== (binding.mimeType ?? 'application/pdf') ||
           m.sha256 !== binding.sha256 ||
           m.sizeBytes !== binding.sizeBytes ||
           m.parentItemKey !== binding.parentItemKey

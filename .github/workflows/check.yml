@@ -38,6 +38,7 @@ jobs:
           npm run package:macos
           npm run package:windows
           python3 -B scripts/verify_release.py --bundles-only
+          cmp dist/updates.json "$GITHUB_WORKSPACE/dist/updates.json"
           cmp "dist/PaperBridge-$version.xpi" "$GITHUB_WORKSPACE/dist/PaperBridge-$version.xpi"
           cmp "dist/PaperBridge-OneDrive-$version.zip" "$GITHUB_WORKSPACE/dist/PaperBridge-OneDrive-$version.zip"
           cmp "dist/PaperBridge-WebDAV-$version.zip" "$GITHUB_WORKSPACE/dist/PaperBridge-WebDAV-$version.zip"

@@ -1,5 +1,10 @@
 export const ORIGIN = 'https://api.zotero.org';
 export type Identity = { storageNamespace: string; groupId: string; attachmentKey: string };
+export const formats = ['application/pdf','text/html','image/png','image/jpeg','image/gif','image/webp'] as const;
+export type AttachmentType = typeof formats[number];
+export function supportedType(m: unknown): m is AttachmentType {
+  return typeof m === 'string' && (formats as readonly string[]).includes(m);
+}
 export type Manifest = Identity & {
   schemaVersion: 1;
   zoteroAPIOrigin: typeof ORIGIN;
@@ -10,7 +15,7 @@ export type Manifest = Identity & {
   status: 'ready';
   sha256: string;
   sizeBytes: number;
-  mimeType: 'application/pdf';
+  mimeType: AttachmentType;
 };
 export type TaskState =
   | 'waiting_metadata'
@@ -56,7 +61,7 @@ export function validateManifest(m: Manifest, expected: Identity, maxBytes: numb
     m.contentRevision !== 1 ||
     m.manifestRevision !== 1 ||
     m.status !== 'ready' ||
-    m.mimeType !== 'application/pdf' ||
+    !supportedType(m.mimeType) ||
     typeof m.sha256 !== 'string' ||
     !/^[a-f0-9]{64}$/.test(m.sha256) ||
     !Number.isSafeInteger(m.sizeBytes) ||
@@ -138,6 +143,7 @@ export function classify(code: string): TaskState {
       'conflict_copy_too_large',
       'snapshot_missing',
       'unsupported_attachment',
+      'snapshot_multiple',
       'attachment_unavailable',
     ].includes(code)
   )

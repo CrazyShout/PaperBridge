@@ -73,6 +73,20 @@ def verify(repo=REPO, bundles_only=False):
     manifest = json.loads(contents["manifest.json"])
     require(manifest["version"] == version and manifest["name"] == "PaperBridge" and
             manifest["applications"]["zotero"]["id"] == "paperbridge@local.research", "Wrong add-on metadata")
+    app = manifest["applications"]["zotero"]
+    repo_url = "https://github.com/CrazyShout/PaperBridge"
+    require(app["update_url"] == repo_url + "/releases/latest/download/updates.json", "Incorrect update source")
+    supported = app["strict_min_version"]
+    require(supported == app["strict_max_version"] == "10.0.11", "Unreviewed update range")
+    feed = dist / "updates.json"
+    require(feed.is_file() and not feed.is_symlink(), "Missing update feed")
+    expected_update = {
+        "version": version, "update_link": f"{repo_url}/releases/download/v{version}/{xpi.name}",
+        "update_hash": "sha256:" + xpi_hash,
+        "applications": {"zotero": {"strict_min_version": supported, "strict_max_version": supported}},
+    }
+    require(json.loads(feed.read_bytes()) == {"addons": {app["id"]: {"updates": [expected_update]}}},
+            "Update metadata does not match the shipping XPI")
     for name in ("plugin.js", "bootstrap.js"):
         check_content(name, contents[name])
         for marker in (b"runNativeSmoke", b"native-fixtures.json", b"p4-command.json", b"__ZGCS_",
@@ -124,7 +138,7 @@ def verify(repo=REPO, bundles_only=False):
         require(entry["file"] in {"plain.pdf", "embedded.pdf", "different.pdf"}, "Unreviewed PDF")
         data = (fixtures / entry["file"]).read_bytes()
         require(digest(data) == entry["sha256"] and len(data) == entry["sizeBytes"], "Fixture drift")
-    summary = {"version": version, "node": node, "sha256": {xpi.name: xpi_hash, windows.name: win_hash, macos.name: mac_hash, direct.name: direct_hash, dav_zip.name: dav_hash}}
+    summary = {"version": version, "node": node, "sha256": {feed.name: digest(feed.read_bytes()), xpi.name: xpi_hash, windows.name: win_hash, macos.name: mac_hash, direct.name: direct_hash, dav_zip.name: dav_hash}}
     if not bundles_only:
         rev, tree = read_tree(repo)
         verify_docs(tree)

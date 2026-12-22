@@ -143,3 +143,30 @@ test('visible index batches refuse unexpected keys and oversized requests',async
  await assert.rejects(a.visible('test','123',Array(25).fill('ABCDEFGH'),{}),/invalid_batch/);
  await assert.rejects(a.visible('test','999',['ABCDEFGH'],{}),/invalid_batch/);
 });
+
+test('closed membership is opt-in per group and never authorizes by public visibility',usable,async()=>{
+ const group2={...group,data:{...group.data,type:'PublicClosed',libraryReading:'members'}};
+ const m=mockAuth({group:group2});
+ const check=(extra)=>new authmod.ZoteroAuthority({groups:['123'],...extra},{fetch:m.fetch});
+ await assert.rejects(check({}).inspect('dedicated-key','123',null,true),/permission_denied/);
+ const a=check({closedMembershipGroups:['123']});
+ assert.equal((await a.inspect('dedicated-key','123',null,true,undefined,{fresh:true,requireAdmin:true})).write,true);
+ for(const overrides of [{owner:6,members:[],libraryReading:'all'},{fileEditing:'none'},{type:'PublicOpen'},{type:'unknown'},{id:1,libraryEditing:'none'}]){
+  m.state.group={...group2,data:{...group2.data,...overrides}};
+  await assert.rejects(a.inspect('dedicated-key','123',null,false,undefined,{fresh:true}),/permission_denied/);
+ }
+ m.state.group=group2;
+ await assert.rejects(a.inspect('dedicated-key','123',null,false,undefined,{fresh:true,recipient:'9',issuer:'7'}),/permission_denied/);
+});
+for (const [linkMode,contentType,allowed] of [
+  ['imported_url','text/html',true],['embedded_image','image/png',true],
+  ['linked_url','text/html',false],['embedded_image','text/html',false],
+  ['imported_file','application/x-msdownload',false],
+]) test('stored media '+linkMode+' '+contentType,async()=>{
+  const item={...attachment,data:{...attachment.data,linkMode,contentType}}
+  const m=mockAuth({attachment:item})
+  const auth=new authmod.ZoteroAuthority({groups:['123']},{fetch:m.fetch})
+  const request=auth.inspect('dedicated-key','123',item.key,true,'ZXCVBNML',{includeMetadata:true})
+  if(allowed)assert.equal((await request).metadata.mimeType,contentType)
+  else await assert.rejects(request,/attachment_unavailable/)
+})

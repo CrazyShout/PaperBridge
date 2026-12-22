@@ -1,3 +1,5 @@
+export { runKeygen } from './invitation.ts';
+import { addUpdateAction, watchHostUpdates } from './updates.ts';
 import { assertSupportedBuild } from './compatibility.ts';
 import {
   GateError,
@@ -5,13 +7,15 @@ import {
   assertBinding,
   identityKey,
   sameContent,
+  supportedType,
   type Identity,
   type Manifest,
 } from '../../shared/model.ts';
 import { describeError, queueSummary } from './status.ts';
 import { Activity, type TransferProgress } from './activity.ts';
 import { Transfers } from './transfers.ts';
-import { Files } from './files.ts';
+import { Files, attachmentType } from './files.ts';
+import { MemberLink, chooseInvite, enrollDevice, checkBinding, privateDir, boundGroup } from './invitation.ts';
 import { Patches } from './patches.ts';
 import { ZoteroGuards } from './guards.ts';
 import { Transport } from './transport.ts';
@@ -33,6 +37,7 @@ export class Controller {
     this.guards.guardReader(reader);
   }
   readonly files: Files;
+  private link?: MemberLink;
   readonly transport: Transport | DirectStorage;
   private get direct() {return this.config.webDAV ?? this.config.oneDrive;}
   private get modeName() {return this.config.webDAV ? 'webdav' as const : this.config.oneDrive?.cliFolder ? 'rclone' as const : !!this.config.oneDrive;}
@@ -63,6 +68,7 @@ export class Controller {
   }
   private lastReconcile = 0;
   private dirtyGeneration = 0;
+  private stopUpdateWatch?: () => void;
   private queueClosing = false;
   private queueRun: Promise<void> = Promise.resolve();
   private running = true;
@@ -74,9 +80,10 @@ export class Controller {
   ) {
     this.activity = new Activity(h, () => this.refreshStatus());
     this.files = new Files(h, config.maxBytes);
+    if(config.daily)this.link = new MemberLink(h, config);
     this.transport = config.webDAV ? new Nutstore(h,config) : config.oneDrive?.cliFolder ? new CLIDrive(h, config)
-      : config.oneDrive ? new OneDrive(h, config) : new Transport(h, config);
-    this.stateDir = h.PathUtils.join(config.dataDir, 'group-cloud-sync');
+      : config.oneDrive ? new OneDrive(h, config) : new Transport(h, config, this.link ? ()=>this.link!.ensure() : undefined);
+    this.stateDir = h.PathUtils.join(config.dataDir, config.daily ? 'paperbridge-' + config.profileId : 'group-cloud-sync');
     this.statePath = h.PathUtils.join(this.stateDir, 'state.json');
     this.state = state;
   }
@@ -90,9 +97,19 @@ export class Controller {
       attachmentKey: item.key,
     };
   }
+  scopedLibrary(id: number) {
+    if (!this.running || !this.sameAccount() || !id) return false;
+    const z = this.h.Zotero;
+    try {
+      const library = z.Libraries.get(Number(id));
+      if (library?.libraryType !== 'group' || library.archived) return false;
+      return this.config.groupIds.includes(String(z.Groups.getGroupIDFromLibraryID(Number(id))));
+    } catch { return false; }
+  }
   managed(item: any): boolean {
     return (
-      !!item?.isPDFAttachment?.() &&
+      (!this.config.daily || this.scopedLibrary(item?.libraryID)) &&
+      (!!item?.isPDFAttachment?.() || (this.config.daily === true && supportedType(item?.attachmentContentType))) &&
       item.isStoredFileAttachment() &&
       item.library?.libraryType === 'group' &&
       (!this.direct || Object.hasOwn(this.direct.papers, item.key)) &&
@@ -107,7 +124,8 @@ export class Controller {
     if (!this.managed(item)) throw new GateError('group_removed');
     if (this.userId() !== this.state.userId || this.userId() !== this.config.expectedUserId)
       throw new GateError('account_changed');
-    if (z.Prefs.get('sync.storage.groups.enabled') !== false) throw new GateError('isolation_broken');
+    if (this.config.daily ? z.Sync.Storage.Local.getEnabledForLibrary(item.libraryID) !== false
+      : z.Prefs.get('sync.storage.groups.enabled') !== false) throw new GateError('isolation_broken');
   }
   writable(item: any) {
     this.live(item);
@@ -130,8 +148,9 @@ export class Controller {
   }
   async initialize() {
     const { Zotero: z, Services: s, IOUtils: io } = this.h;
+    if (this.config.daily) this.guards.install();
     // Close a detected native-transfer gap synchronously before any asynchronous setup.
-    if (z.Prefs.get('sync.storage.groups.enabled') !== false) {
+    if (!this.config.daily && z.Prefs.get('sync.storage.groups.enabled') !== false) {
       this.state.isolationFault = true;
       z.Prefs.set('sync.storage.groups.enabled', false);
       s.prefs.savePrefFile(null);
@@ -139,28 +158,30 @@ export class Controller {
     await io.makeDirectory(this.stateDir, { ignoreExisting: true, permissions: 0o700 });
     await this.files.noLinks(this.stateDir, this.config.dataDir);
     await this.save();
-    // Persistence is established by profile provisioning, never restored on uninstall.
-    this.observer = {
-      observe: () => {
-        if (z.Prefs.get('sync.storage.groups.enabled') !== false) {
-          this.state.isolationFault = true;
-          this.transport.abortActive();
-          z.Prefs.set('sync.storage.groups.enabled', false);
-          s.prefs.savePrefFile(null);
-          this.state.tasks &&
-            this.activeTasks().forEach((t) => {
-              if (automatic(t)) {
-                t.state = 'retry_wait';
-                t.error = 'isolation_broken';
-              }
-            });
-          this.save().catch((e) => z.logError(e));
-          this.notifyIsolationFault();
-        }
-      },
-    };
-    s.prefs.addObserver('extensions.zotero.sync.storage.groups.enabled', this.observer);
-    this.guards.install();
+    // Only legacy launchers owned the entire profile's attachment preferences.
+    if (!this.config.daily) {
+      this.observer = {
+        observe: () => {
+          if (z.Prefs.get('sync.storage.groups.enabled') !== false) {
+            this.state.isolationFault = true;
+            this.transport.abortActive();
+            z.Prefs.set('sync.storage.groups.enabled', false);
+            s.prefs.savePrefFile(null);
+            this.state.tasks &&
+              this.activeTasks().forEach((t) => {
+                if (automatic(t)) {
+                  t.state = 'retry_wait';
+                  t.error = 'isolation_broken';
+                }
+              });
+            this.save().catch((e) => z.logError(e));
+            this.notifyIsolationFault();
+          }
+        },
+      };
+      s.prefs.addObserver('extensions.zotero.sync.storage.groups.enabled', this.observer);
+      this.guards.install();
+    }
     if (this.state.isolationFault) this.notifyIsolationFault();
     this.notifierId = z.Notifier.registerObserver(
       {
@@ -180,7 +201,7 @@ export class Controller {
                   const item = z.Items.get(id);
                   return (
                     item &&
-                    (item.isAnnotation?.() || item.isNote?.() || item.library?.libraryType !== 'group')
+                    (item.isAnnotation?.() || item.isNote?.() || item.library?.libraryType !== 'group' || (this.config.daily && !this.scopedLibrary(item.libraryID)))
                   );
                 })
               )
@@ -198,6 +219,7 @@ export class Controller {
       ['item', 'group'],
       'paperbridge',
     );
+    if (this.config.daily) this.stopUpdateWatch = watchHostUpdates(this.h);
     this.wakeQueue(1000);
   }
   private notifyIsolationFault() {
@@ -214,6 +236,7 @@ export class Controller {
     }
   }
   async confirmIsolation() {
+    if(this.config.daily)return;
     return this.exclusive(async () => {
       if (!this.running) throw new GateError('plugin_stopped');
       if (this.userId() !== this.state.userId || this.userId() !== this.config.expectedUserId)
@@ -243,7 +266,7 @@ export class Controller {
       await this.files.noLinks(dir, this.config.dataDir);
       const copy = this.h.PathUtils.join(
         dir,
-        item.key + '-' + this.h.Services.uuid.generateUUID().toString().slice(1, -1) + '.pdf',
+        item.key + '-' + this.h.Services.uuid.generateUUID().toString().slice(1, -1) + (attachmentType(item) === 'application/pdf' ? '.pdf' : '.bin'),
       );
       const size = (await this.h.IOUtils.stat(path)).size;
       if (size > this.config.maxBytes) throw new GateError('conflict_copy_too_large');
@@ -259,12 +282,25 @@ export class Controller {
     this.live(item);
     const key = identityKey(this.identity(item)),
       manifest = this.state.manifests[key];
-    if (!manifest) throw new GateError('not_published');
+    if (!manifest) {
+      // A local annotation or a reader opened before installation must not
+      // require a network request inside a Zotero database transaction.
+      if (this.config.daily) {
+        const local = await this.files.attachmentPath(item);
+        const hint = this.state.hints?.[key];
+        if (hint && (hint.mimeType !== attachmentType(item) ||
+            !sameContent(hint,await this.files.digest(local,attachmentType(item))))) throw new GateError('local_content_changed');
+        this.live(item);
+        return local;
+      }
+      throw new GateError('not_published');
+    }
+    if (manifest.mimeType !== attachmentType(item)) throw new GateError('content_conflict');
     if (this.state.conflicts[key]) throw new GateError('local_content_changed');
     const path = await this.files.attachmentPath(item);
     let actual;
     try {
-      actual = await this.files.digest(path);
+      actual = await this.files.digest(path, attachmentType(item));
     } catch (error) {
       this.live(item);
       if (error instanceof GateError && error.code === 'pdf_over_limit') throw error;
@@ -284,7 +320,9 @@ export class Controller {
       this.live(item);
       const key = identityKey(this.identity(item)),
         manifest = this.state.manifests[key];
-      if (!manifest || !sameContent(await this.files.digest(await this.files.attachmentPath(item)), manifest))
+      const reference = manifest ?? (this.config.daily ? this.state.hints?.[key] : undefined);
+      if (!reference || reference.mimeType !== attachmentType(item) ||
+          !sameContent(await this.files.digest(await this.files.attachmentPath(item), attachmentType(item)), reference))
         throw new GateError('local_content_changed');
       this.live(item);
       const task = this.state.tasks[key];
@@ -329,11 +367,23 @@ export class Controller {
       if (this.restartRequired) throw new GateError('restart_required');
       if (this.state.conflicts[key]) throw new GateError('local_content_changed');
       progress.stage('获取清单');
-      // An index hint is never an offline grant. Only use it for a missing file.
+      // An index hint is never an offline grant to fetch missing bytes.
       // A real download verifies a fresh grant and the pinned bytes on both ends.
+      // In a daily library, an existing local file can be checked directly
+      // against a previously authorized index row without an extra round trip.
+      if (this.config.daily && this.state.hints?.[key] && await this.h.IOUtils.exists(path))
+        return this.verify(item);
       const indexed = this.transport instanceof Transport && !(await this.h.IOUtils.exists(path))
         ? this.state.manifests[key] ?? this.state.hints?.[key] : undefined;
-      const manifest = indexed ?? (await this.transport.manifest(i));
+      let manifest: Manifest;
+      try {
+        manifest = indexed ?? (await this.transport.manifest(i));
+      } catch (e: any) {
+        if (this.config.daily && ['not_published','transport_failed','member_connection','service_busy','authorization_unavailable','member_timeout','member_interrupted','member_forward','authorization_backoff'].includes(e.code)
+            && !this.state.manifests[key] && await this.h.IOUtils.exists(path)) return this.verify(item);
+        throw e;
+      }
+      if (manifest.mimeType !== attachmentType(item)) throw new GateError('content_conflict');
       this.live(item);
       if (this.state.manifests[key] && !sameContent(manifest, this.state.manifests[key]))
         throw new GateError('content_conflict');
@@ -360,7 +410,7 @@ export class Controller {
         progress.stage('等待云端');
         await this.transport.download(i, manifest, temp, (percent) => progress.stage('接收文件', percent));
         progress.stage('校验文件');
-        if (!sameContent(await this.files.digest(temp), manifest)) throw new GateError('content_conflict');
+        if (!sameContent(await this.files.digest(temp, attachmentType(item)), manifest)) throw new GateError('content_conflict');
         this.live(item);
         if (path !== (await this.files.attachmentPath(item))) throw new GateError('path_changed');
         this.live(item);
@@ -382,8 +432,10 @@ export class Controller {
     try {
       const path = await operation();
       this.live(item);
-      const task = this.state.tasks[identityKey(this.identity(item))];
-      if (task && task.state !== 'ready' && task.state !== 'cancelled' && task.state !== 'conflict') {
+      const key = identityKey(this.identity(item));
+      const task = this.state.tasks[key];
+      // A local read of an unpublished file must never acknowledge a queued upload.
+      if (task && this.state.manifests[key] && task.state !== 'ready' && task.state !== 'cancelled' && task.state !== 'conflict') {
         ready(task);
         await this.save();
       }
@@ -465,6 +517,12 @@ export class Controller {
         if (!item.synced || !item.version) throw new GateError('waiting_metadata');
         this.writable(item);
         const source = await this.files.attachmentPath(item);
+        const mimeType = attachmentType(item);
+        if (mimeType === 'text/html') {
+          const files = await this.h.IOUtils.getChildren(this.h.PathUtils.parent(source));
+          if (files.some((p:string)=>p!==source && !this.h.PathUtils.filename(p).startsWith('.zotero')))
+            throw new GateError('snapshot_multiple');
+        }
         const parentAtStart = item.parentItem?.key || null;
         if (this.state.manifests[key]) {
           const cached = this.state.manifests[key];
@@ -474,7 +532,7 @@ export class Controller {
           await this.save();
           return cached;
         }
-        const digest = await this.files.digest(source);
+        const digest = await this.files.digest(source, attachmentType(item));
         if (this.direct && !sameContent(digest, this.direct.papers[item.key]))
           throw new GateError('content_conflict');
         this.writable(item);
@@ -486,7 +544,7 @@ export class Controller {
         }
         this.writable(item);
         if (remote) {
-          if (!sameContent(digest, remote)) throw new GateError('content_conflict');
+          if (remote.mimeType!==mimeType || !sameContent(digest, remote)) throw new GateError('content_conflict');
           if (this.transport instanceof DirectStorage) {
             await this.transport.verifyRemote(i, remote);
             this.writable(item);
@@ -508,15 +566,22 @@ export class Controller {
         this.writable(item);
         if (metadata.version > item.version || metadata.parentItemKey !== (item.parentItem?.key || null))
           throw new GateError('waiting_metadata');
+        // The v1 service omits the default PDF type. Other formats always
+        // need an explicit match before a single byte is transmitted.
+        const upstreamType = 'mimeType' in metadata ? metadata.mimeType : undefined;
+        if (this.config.daily && (upstreamType ?? 'application/pdf') !== mimeType)
+          throw new GateError('invalid_metadata');
         const hasLegacyFile = item.attachmentSyncedHash || metadata.hasOfficialFile;
         const baseline =
           this.config.standardHashes[i.groupId + '/' + item.key] ??
           (this.config.groupIds.length === 1 ? this.config.standardHashes[item.key] : undefined);
-        if (hasLegacyFile && baseline !== digest.sha256) throw new GateError('legacy_requires_consensus');
+        // Daily invitations contain no file inventory. The service requires
+        // the operator's digest for legacy items and checks it again at commit.
+        if (hasLegacyFile && !this.config.daily && baseline !== digest.sha256) throw new GateError('legacy_requires_consensus');
         const dir = this.h.PathUtils.join(this.stateDir, 'staging');
         await this.h.IOUtils.makeDirectory(dir, { ignoreExisting: true, permissions: 0o700 });
         await this.files.noLinks(dir, this.config.dataDir);
-        const snapshot = this.h.PathUtils.join(dir, task.operationId + '.pdf');
+        const snapshot = this.h.PathUtils.join(dir, task.operationId + (mimeType === 'application/pdf' ? '.pdf' : '.bin'));
         await this.files.noLinks(snapshot, this.config.dataDir);
         const existingSnapshot = await this.h.IOUtils.exists(snapshot);
         if (!existingSnapshot) {
@@ -525,9 +590,9 @@ export class Controller {
           this.writable(item);
           await this.h.IOUtils.copy(source, snapshot, { noOverwrite: true });
         }
-        if (!sameContent(await this.files.digest(snapshot), digest))
+        if (!sameContent(await this.files.digest(snapshot, attachmentType(item)), digest))
           throw new GateError(existingSnapshot ? 'content_conflict' : 'source_changing');
-        if (!sameContent(await this.files.digest(source), digest)) throw new GateError('source_changing');
+        if (!sameContent(await this.files.digest(source, attachmentType(item)), digest)) throw new GateError('source_changing');
         this.writable(item);
         if (parentAtStart !== (item.parentItem?.key || null)) throw new GateError('parent_changed');
         task.snapshot = snapshot;
@@ -544,7 +609,7 @@ export class Controller {
           manifestRevision: 1,
           contentRevision: 1,
           status: 'ready',
-          mimeType: 'application/pdf',
+          mimeType,
         };
         this.writable(item);
         assertBinding(task, this.userId(), this.config.profileId);
@@ -561,7 +626,7 @@ export class Controller {
         };
         beforeSend();
         const published = await this.transport.publish(i, snapshot, manifest, task.operationId, beforeSend);
-        if (!sameContent(manifest, published) || published.parentItemKey !== parentAtStart)
+        if (published.mimeType!==mimeType || !sameContent(manifest, published) || published.parentItemKey !== parentAtStart)
           throw new GateError('content_conflict');
         this.writable(item);
         assertBinding(task, this.userId(), this.config.profileId);
@@ -582,7 +647,7 @@ export class Controller {
         await this.save();
         if (task.error === 'pdf_over_limit' && this.queueBusy && this.h.Zotero.ProgressWindow) {
           const notice = new this.h.Zotero.ProgressWindow({ closeOnClick: true });
-          notice.changeHeadline('PaperBridge · PDF 超过上限');
+          notice.changeHeadline('PaperBridge · 附件超过上限');
           notice.addDescription(describeError(task.error));
           notice.show();
           notice.startCloseTimer(15000);
@@ -742,7 +807,7 @@ export class Controller {
           if (!this.state.manifests[key]) hints[key] = entry;
         }
         const keys = Object.keys(hints);
-        for(const key of keys.slice(0, Math.max(0, keys.length - 512))) delete hints[key];
+        for(const key of keys.slice(0, Math.max(0, keys.length - (this.config.daily ? 2048 : 512)))) delete hints[key];
         this.state.hints = hints;
         this.state.publicationCursors = {...this.state.publicationCursors, [scope]: page.cursor};
         await this.save();
@@ -887,8 +952,8 @@ export class Controller {
         old = this.state.tasks[key];
       if (old?.snapshot) {
         await this.files.noLinks(old.snapshot, this.config.dataDir);
-        const actual = await this.files.digest(await this.files.attachmentPath(item));
-        if (!sameContent(actual, await this.files.digest(old.snapshot)))
+        const actual = await this.files.digest(await this.files.attachmentPath(item), attachmentType(item));
+        if (!sameContent(actual, await this.files.digest(old.snapshot, attachmentType(item))))
           throw new GateError('local_content_changed');
       }
       this.writable(item);
@@ -923,13 +988,17 @@ export class Controller {
     const { summary, details, attention, pending } = queueSummary(this.activeTasks(), mode, Date.now(), activity.label, this.modeName);
     const lines = [
       summary,
-      this.transport instanceof DirectStorage
+      this.config.daily ? 'PaperBridge ' + (this.h.pluginVersion ?? '') + ' · 日常 Zotero · 仅接管邀请群组的附件' : this.transport instanceof DirectStorage
         ? (this.config.webDAV ? '坚果云 WebDAV · ' : 'OneDrive 直连 · ') + this.transport.folderName + ' · 限定 ' + Object.keys(this.direct!.papers).length + ' 份 PDF'
         : '服务地址  ' + this.config.endpoint,
       '启用群组  ' + this.config.groupIds.join(', '),
       (this.config.relay ? '邀请设备 · 自动连接 · ' : '') + '单篇上限 ' + this.config.maxBytes / 1048576 + ' MiB',
-      this.config.autoUpload ? '本地新增 PDF 自动排队发布' : '仅手动发布 PDF，已提交的待办仍会重试',
+      this.config.autoUpload ? '本地新增 PDF 自动排队发布' : '仅手动发布附件，已提交的待办仍会重试',
     ];
+    if (accountOk && this.config.daily) {
+      const ids = new Set([...Object.keys(this.state.hints ?? {}), ...Object.keys(this.state.manifests)]);
+      lines.push('已记住 '+ids.size+' 份附件的校验信息 · 双击按需取回');
+    }
     if (accountOk && this.indexMessage) lines.push(this.indexMessage);
     if (accountOk && this.transport instanceof Transport && this.transport.lastServerTiming)
       lines.push('中转耗时 ' + this.transport.lastServerTiming.replace('admit;dur=', '准入 ').replace(', storage;dur=', ' ms · 云端 ').replace(', recheck;dur=', ' ms · 复核 ') + ' ms');
@@ -983,7 +1052,7 @@ export class Controller {
       const doc = win.document;
       const button = doc.getElementById('paperbridge-activity');
       if (button) {
-        button.textContent = compact ? 'PDF · ' + compact : 'PaperBridge';
+        button.textContent = compact ? (this.config.daily ? 'PaperBridge · ' : 'PDF · ') + compact : 'PaperBridge';
         button.title = text;
         button.setAttribute('aria-label', 'PaperBridge · ' + summary);
         button.style.color = warning ? 'var(--accent-orange, #bb6100)' :
@@ -1203,7 +1272,7 @@ export class Controller {
   }
 
   attachWindow(window: any) {
-    if (this.windows.has(window) || !window.ZoteroPane) return;
+    if (!this.running || this.windows.has(window) || !window.ZoteroPane) return;
     const p = new Patches(),
       c = this;
     this.windows.set(window, p);
@@ -1283,6 +1352,7 @@ export class Controller {
       add('zgcs-status', '查看传输状态', () =>
         c.h.Services.prompt.alert(window, 'PaperBridge', c.statusText()),
       );
+      addUpdateAction(c.h, window, menu);
       add('paperbridge-check', '检查服务连接', async () => {
         if (!c.sameAccount()) throw new GateError('account_changed');
         if (c.restartRequired) throw new GateError('restart_required');
@@ -1385,7 +1455,7 @@ export class Controller {
           c.h.Services.prompt.confirm(
             window,
             'PaperBridge',
-            '将保留旧操作与快照，并用相同 PDF 内容建立新任务。继续？',
+            '将保留旧操作与快照，并用相同附件内容建立新任务。继续？',
           )
         )
           await c.restartTask(item);
@@ -1393,13 +1463,22 @@ export class Controller {
       c.refreshStatus();
       const entry = window.document.createXULElement('menuitem');
       entry.id = 'zgcs-publish';
-      entry.setAttribute('label', '发布所选 PDF');
+      entry.setAttribute('label', c.config.daily ? '发布所选附件…' : '发布所选 PDF');
       entry.addEventListener('command', async () => {
         try {
           const items = window.ZoteroPane.getSelectedItems();
-          if (items.length !== 1 || !c.managed(items[0])) throw new GateError('select_managed_pdf');
-          await c.publish(items[0]);
-          c.h.Services.prompt.alert(window, 'PaperBridge', 'PDF 已发布并校验。');
+          const picked=items[0];
+          if (items.length !== 1) throw new GateError('select_managed_pdf');
+          if (c.config.daily && picked?.isNote?.() && c.scopedLibrary(picked.libraryID)) {
+            const images=c.h.Zotero.Items.get(picked.getAttachments()).filter((a:any)=>c.managed(a)&&!a.deleted);
+            if (!images.length) throw new GateError('select_managed_pdf');
+            if (!c.h.Services.prompt.confirm(window,'PaperBridge','发布这条笔记的 '+images.length+' 张内嵌图片？')) return;
+            for (const image of images) await c.publish(image);
+          } else {
+            if (!c.managed(picked)) throw new GateError('select_managed_pdf');
+            await c.publish(picked);
+          }
+          c.h.Services.prompt.alert(window, 'PaperBridge', c.config.daily ? '附件已发布并校验。' : 'PDF 已发布并校验。');
         } catch (e: any) {
           c.showError(window, e);
         }
@@ -1407,7 +1486,7 @@ export class Controller {
       menu.appendChild(entry);
       const restore = window.document.createXULElement('menuitem');
       restore.id = 'zgcs-restored';
-      restore.setAttribute('label', '核验已恢复的 PDF');
+      restore.setAttribute('label', c.config.daily ? '核验已恢复的附件' : '核验已恢复的 PDF');
       restore.addEventListener('command', async () => {
         try {
           const items = window.ZoteroPane.getSelectedItems();
@@ -1419,6 +1498,7 @@ export class Controller {
         }
       });
       menu.appendChild(restore);
+      if (c.config.daily) return;
       const isolation = window.document.createXULElement('menuitem');
       isolation.id = 'zgcs-isolation';
       isolation.setAttribute(
@@ -1437,6 +1517,7 @@ export class Controller {
     }
   }
   detachWindow(window: any) {
+    if (!this.windows.has(window)) return;
     this.windows.get(window)?.restore();
     this.windows.delete(window);
     for (const id of ['zgcs-status', 'zgcs-configure', 'zgcs-retry', 'zgcs-pause'])
@@ -1451,9 +1532,12 @@ export class Controller {
     if (!this.running) return;
     this.running = false;
     this.queueClosing = true;
+    this.stopUpdateWatch?.();
+    this.activity.stop();
     if (this.queueTimer) this.h.clearTimeout(this.queueTimer);
     if (this.notifierId !== undefined) this.h.Zotero.Notifier.unregisterObserver(this.notifierId);
     this.transport.close();
+    const closing = this.link?.close();
     if (this.observer)
       this.h.Services.prefs.removeObserver('extensions.zotero.sync.storage.groups.enabled', this.observer);
     for (const win of this.windows.keys()) this.detachWindow(win);
@@ -1461,40 +1545,158 @@ export class Controller {
     await this.queueRun.catch(() => {});
     await this.transfers.idle();
     await this.saveChain;
+    await closing;
     // Do not enable official file sync, remove cached files, or erase task state.
   }
 }
 
 export function startupMessage(error: unknown): string {
   if (error instanceof GateError) return describeError(error.code);
-  return '请检查独立配置、数据目录权限和插件兼容性。';
+  return '请检查邀请文件、当前账号、网络与 Zotero 版本。';
 }
 
-export async function start(h: Host): Promise<Controller | undefined> {
-  const { Zotero: z, IOUtils: io, PathUtils: p, Services: s } = h;
-  const configPath = p.join(z.Profile.dir, 'group-cloud-sync.json');
-  // An accidental install in the real profile must not alter preferences or attach hooks.
-  if (!(await io.exists(configPath))) {
-    z.debug('PaperBridge idle. This profile has no configuration.');
-    return;
+// A fresh install contributes one menu command only. A verified binding starts
+// the real controller in this same process, with no new application or profile.
+export class Onboarding {
+  private windows = new Map<any, any>();
+  private current?: Controller;
+  private connecting = false;
+  private stopped = false;
+  constructor(private h: Host) {}
+  attachWindow(win: any) {
+    if (this.stopped || this.windows.has(win) || !win.ZoteroPane) return;
+    if (this.current) {
+      this.current.attachWindow(win);
+      return;
+    }
+    const doc = win.document,
+      parent = doc.getElementById('menu_ToolsPopup');
+    if (!parent) return;
+    const menu = doc.createXULElement('menu'),
+      popup = doc.createXULElement('menupopup');
+    menu.id = 'paperbridge-menu';
+    menu.setAttribute('label', 'PaperBridge');
+    const join = doc.createXULElement('menuitem');
+    join.id = 'paperbridge-import';
+    join.setAttribute('label', '导入群组邀请…');
+    join.addEventListener('command', () => this.connect(win));
+    popup.appendChild(join);
+    addUpdateAction(this.h, win, popup);
+    menu.appendChild(popup);
+    parent.appendChild(menu);
+    this.windows.set(win, menu);
   }
+  async connect(win: any) {
+    if (this.stopped || this.current || this.connecting) return;
+    this.connecting = true;
+    const entry = win.document.getElementById('paperbridge-import');
+    entry?.setAttribute('disabled', 'true');
+    entry?.setAttribute('label', '正在连接…');
+    const { Zotero: z, Services: s } = this.h;
+    try {
+      if (!z.Users.getCurrentUserID()) throw new GateError('sign_in_first');
+      const invitation = await chooseInvite(this.h, win);
+      if (!invitation || this.stopped) return;
+      const config = await enrollDevice(this.h, win, invitation, () => !this.stopped);
+      if (!config || this.stopped) return;
+      const controller = await loadController(this.h, config);
+      if (this.stopped) {
+        await controller.stop();
+        return;
+      }
+      this.current = controller;
+      const windows = [...this.windows.keys()];
+      for (const menu of this.windows.values()) menu.remove();
+      this.windows.clear();
+      try {
+        for (const w of windows) controller.attachWindow(w);
+      } catch (e) {
+        await controller.stop();
+        this.current = undefined;
+        throw e;
+      }
+      const lib = boundGroup(this.h, config.expectedUserId, config.groupIds[0]);
+      s.prompt.alert(
+        win,
+        'PaperBridge',
+        '已连接 ' +
+          lib.name +
+          '。仅接管本群组的附件。\n' +
+          (invitation.write ? '手动发布已启用。' : '本设备仅下载。') +
+          '双击原附件即可按需读取。请删除已使用的邀请文件。',
+      );
+    } catch (e) {
+      if (!this.stopped)
+        s.prompt.alert(
+          win,
+          'PaperBridge',
+          startupMessage(e) + (e instanceof GateError ? ' [' + e.code + ']' : ''),
+        );
+    } finally {
+      this.connecting = false;
+      entry?.removeAttribute('disabled');
+      entry?.setAttribute('label', '导入群组邀请…');
+    }
+  }
+  detachWindow(win: any) {
+    this.current?.detachWindow(win);
+    this.windows.get(win)?.remove();
+    this.windows.delete(win);
+  }
+  async stop() {
+    this.stopped = true;
+    for (const win of this.windows.keys()) this.detachWindow(win);
+    await this.current?.stop();
+  }
+}
+
+export async function start(h: Host): Promise<Controller | Onboarding> {
+  const { Zotero: z, IOUtils: io, PathUtils: p, Services: s } = h;
   assertSupportedBuild(z.version, s.appinfo.OS, s.appinfo.appBuildID);
+  const legacy = p.join(z.Profile.dir, 'group-cloud-sync.json');
+  const daily = p.join(privateDir(h), 'binding.json');
+  const old = await io.exists(legacy);
+  if (!old && !(await io.exists(daily))) return new Onboarding(h);
+  if (old && (await io.exists(daily))) throw new GateError('invalid_config');
+  const configPath = old ? legacy : daily;
+  if (!old) await new Files(h, 104857600).noLinks(configPath, z.Profile.dir);
   const config: Config = await io.readJSON(configPath).catch(() => {
     throw new GateError('invalid_config');
   });
+  if (!old) checkBinding(h, config);
+  else if (config.daily !== undefined) throw new GateError('invalid_config');
+  return loadController(h, config);
+}
+
+async function loadController(h: Host, config: Config) {
+  const { Zotero: z, IOUtils: io, PathUtils: p } = h;
   validateConfig(config, z.DataDirectory.dir);
   if (config.expectedUserId !== String(z.Users.getCurrentUserID() || ''))
     throw new GateError('account_changed');
-  const marker = await io.readJSON(p.join(config.dataDir, '.zgcs-isolated.json')).catch(() => {
-    throw new GateError('not_isolated_profile');
-  });
-  if (!marker || marker.profileId !== config.profileId || marker.profileDir !== z.Profile.dir)
-    throw new GateError('not_isolated_profile');
-  const path = p.join(config.dataDir, 'group-cloud-sync', 'state.json');
+  if (!config.daily) {
+    const marker = await io.readJSON(p.join(config.dataDir, '.zgcs-isolated.json')).catch(() => {
+      throw new GateError('not_isolated_profile');
+    });
+    if (!marker || marker.profileId !== config.profileId || marker.profileDir !== z.Profile.dir)
+      throw new GateError('not_isolated_profile');
+  }
+  const path = p.join(
+    config.dataDir,
+    config.daily ? 'paperbridge-' + config.profileId : 'group-cloud-sync',
+    'state.json',
+  );
+  if (config.daily) await new Files(h, config.maxBytes).noLinks(path, config.dataDir);
   let state: State;
   if (await io.exists(path)) {
     try {
       state = validateState(await io.readJSON(path), config, p);
+      // Early daily builds evicted hints after 512 entries. Replay only the
+      // publication index for an affected cache, keeping verified pins and tasks.
+      if (config.daily && Object.keys(state.hints ?? {}).length === 512) {
+        const scope = config.storageNamespace + '/' + config.groupIds[0];
+        const seq = Number(state.publicationCursors?.[scope]?.split('.')[1]);
+        if (seq > 512 + Object.keys(state.manifests).length) delete state.publicationCursors![scope];
+      }
     } catch (error) {
       if (error instanceof GateError && error.code === 'account_changed') throw error;
       throw new GateError('invalid_state');

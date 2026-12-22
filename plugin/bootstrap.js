@@ -15,13 +15,13 @@ async function waitForMemberLogin(generation, host) {
       return;
     }
     waitingGeneration = undefined;
-    void startup({ rootURI: host.rootURI });
+    void startup(host);
   }
   loginTimer = setTimeout(check, 1500);
   return true;
 }
 
-async function startup({ rootURI }) {
+async function startup({ rootURI, version }) {
   const generation = ++startupGeneration;
   await Zotero.initializationPromise;
   if (generation !== startupGeneration) return;
@@ -37,6 +37,7 @@ async function startup({ rootURI }) {
       setTimeout,
       clearTimeout,
       rootURI,
+      pluginVersion: version,
     });
     if (generation !== startupGeneration) {
       await next?.stop();
@@ -46,7 +47,7 @@ async function startup({ rootURI }) {
     for (const win of Zotero.getMainWindows()) controller?.attachWindow(win);
   } catch (error) {
     if (error?.code === 'account_changed' && generation === startupGeneration &&
-        await waitForMemberLogin(generation, { rootURI }).catch(() => false)) return;
+        await waitForMemberLogin(generation, { rootURI, version }).catch(() => false)) return;
     await controller?.stop().catch(() => {});
     controller = undefined;
     // Do not display raw exceptions. JSON parsing and file errors can contain
@@ -58,7 +59,7 @@ async function startup({ rootURI }) {
         if (generation !== startupGeneration || !Zotero.ProgressWindow) return;
         const message = new Zotero.ProgressWindow({ closeOnClick: true });
         message.changeHeadline('PaperBridge 未启用');
-        message.addDescription(text + ' 文件保护未生效，请先不要修改共享 PDF。');
+        message.addDescription(text + ' 文件保护未生效，请先不要修改共享附件。');
         message.show();
         message.startCloseTimer(15000);
       })

@@ -2,6 +2,7 @@ import {
   GateError,
   identityKey,
   validateManifest,
+  supportedType,
   type Identity,
   type Manifest,
 } from '../../shared/model.ts';
@@ -10,6 +11,7 @@ import type { Config, Host } from './host.ts';
 export type PublicationPage = { cursor: string; more: boolean; entries: Manifest[] };
 export type SessionInfo = {
   publicationIndex?: boolean;
+  attachmentFormats?: string[];
   boundReads?: boolean;
   expiresAt?: number;
   previousTokenSha256?: string;
@@ -44,6 +46,7 @@ export class Transport {
   constructor(
     private h: Host,
     private config: Config,
+    private beforeRequest?: () => Promise<void>,
   ) {
     if (
       config.oneDrive !== undefined ||
@@ -88,6 +91,12 @@ export class Transport {
       String(this.h.Zotero.Users.getCurrentUserID() || '') !== this.config.expectedUserId
     )
       throw new GateError('account_changed');
+    if (this.beforeRequest) {
+      await this.beforeRequest();
+      if (this.closed) throw new GateError('plugin_stopped');
+      if (String(this.h.Zotero.Users.getCurrentUserID() || '') !== this.config.expectedUserId)
+        throw new GateError('account_changed');
+    }
     const AC = this.h.Zotero.getMainWindow().AbortController;
     const abort = new AC();
     this.active.add(abort);
@@ -187,6 +196,7 @@ export class Transport {
             throw new GateError('needs_auth');
           this.session = {
             publicationIndex: s.publicationIndex === 1,
+            attachmentFormats: Array.isArray(s.attachmentFormats) ? s.attachmentFormats.filter(supportedType) : ['application/pdf'],
             boundReads: s.boundReads === 1,
             expiresAt: s.expiresAt,
             previousTokenSha256: s.previousTokenSha256,
@@ -237,7 +247,7 @@ export class Transport {
     if (!this.session?.publicationIndex) return;
     const url =
       this.config.endpoint!.replace(/\/$/, '') + '/v1/groups/' + groupId + '/changes?since=' + since;
-    return this.request(url, {}, async (response) => {
+    return this.request(url, this.config.daily ? { headers: { 'X-PaperBridge-Formats': '2' } } : {}, async (response) => {
       const page = await this.json(response);
       const ns = this.config.storageNamespace;
       if (
@@ -278,7 +288,7 @@ export class Transport {
   }
   async metadata(
     i: Identity,
-  ): Promise<{ key: string; version: number; parentItemKey: string | null; hasOfficialFile: boolean }> {
+  ): Promise<{ key: string; version: number; parentItemKey: string | null; hasOfficialFile: boolean; mimeType?: string }> {
     await this.validateConnection();
     return this.request(this.base(i) + '/metadata', {}, async (response) => {
       const value = await this.json(response);
@@ -287,6 +297,7 @@ export class Transport {
         !Number.isSafeInteger(value.version) ||
         value.version < 1 ||
         typeof value.hasOfficialFile !== 'boolean' ||
+        (value.mimeType !== undefined && !supportedType(value.mimeType)) ||
         (value.parentItemKey !== null &&
           (typeof value.parentItemKey !== 'string' || !/^[A-Z0-9]{8}$/.test(value.parentItemKey)))
       )
@@ -315,7 +326,7 @@ export class Transport {
         method: 'PUT',
         body: file,
         headers: {
-          'Content-Type': 'application/pdf',
+          'Content-Type': m.mimeType,
           'X-Content-SHA256': m.sha256,
           'X-Operation-ID': operationId,
           'X-Parent-Key': m.parentItemKey || '',
