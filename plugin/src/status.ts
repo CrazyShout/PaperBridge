@@ -1,5 +1,10 @@
 import { automatic, type Task } from './queue.ts';
 const messages: Record<string, string> = {
+  policy_changed:'群组策略已更新，旧的自动任务已停止。核对文件后可手动发布。',
+  invalid_policy:'未能核验群组同步策略，自动上传已暂停。请检查服务版本。',
+  policy_size:'文件超过群组上传上限，已停止上传。请联系作者 Yunjiang XU 说明文件大小和用途。',
+  auto_missing:'新增附件在本机缺少文件。请补齐原件后手动发布。',
+  auto_no_permission:'本机没有上传权限，自动任务已停止。',
   member_pin:'服务器公钥和邀请不符，已停止连接。请联系管理员。',
   member_denied:'未通过设备认证，请让管理员核对本机邀请状态。',
   member_interrupted:'连接中断，请检查网络后重试。',

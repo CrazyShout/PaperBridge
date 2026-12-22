@@ -6,15 +6,15 @@
 
 [中文指南](docs/README.zh-CN.md) · [English setup](docs/installation.md) · [Supported builds](docs/supported-builds.md) · [Service setup](service/README.md)
 
-**新增设备申请与审批。** 在启用审批的百度网盘 / OpenList 服务上，组员可共用一份服务器设置并在 Zotero 内申请设备授权。参见[组员与管理员指南](docs/membership.zh-CN.md)和[服务端配置](docs/operations.md)。
+**0.14 新增附件自动上传。** 管理员在「工具 → PaperBridge → 成员管理… → 群组同步设置」统一选择上传模式、文件大小上限和失败重试。组员照常将附件加入群组，题录同步后由插件上传。[组员与管理员指南](docs/membership.zh-CN.md) · [服务端配置](docs/operations.md)
 
-## 组员安装 · 0.13.0
+## 组员安装 · 0.14.0
 
-[下载 0.13.0 安装包](https://github.com/CrazyShout/PaperBridge/releases/download/v0.13.0/PaperBridge-0.13.0.xpi) · [版本说明与校验值](https://github.com/CrazyShout/PaperBridge/releases/tag/v0.13.0)
+[下载 0.14.0 安装包](https://github.com/CrazyShout/PaperBridge/releases/download/v0.14.0/PaperBridge-0.14.0.xpi) · [版本说明与校验值](https://github.com/CrazyShout/PaperBridge/releases/tag/v0.14.0)
 
-本版支持[已验证的 Zotero 10.0.11 构建](docs/supported-builds.md)。已在日常 Zotero 中激活 0.12.x 的成员，请先完成待办，更新后保留原有绑定，跳过第 3 步。
+本版支持[已验证的 Zotero 10.0.11 构建](docs/supported-builds.md)。已激活设备更新后保留原有绑定，跳过第 3 步。管理员需单独升级服务并开启策略。旧服务保留手动发布。
 
-1. 在日常 Zotero 登录并同步到目标群组出现。Mac 和 Windows 11 x64 使用同一个 `PaperBridge-0.13.0.xpi`，需要系统 OpenSSH 客户端。先核对管理员提供的版本与校验值。
+1. 在日常 Zotero 登录并同步到目标群组出现。Mac 和 Windows 11 x64 使用同一个 `PaperBridge-0.14.0.xpi`，需要系统 OpenSSH 客户端。先核对管理员提供的版本与校验值。
 2. 打开「工具 → 插件」，点击齿轮 →「从文件安装插件…」，选择 XPI。关闭插件管理器。
 3. 从「工具 → PaperBridge → 导入服务器设置或邀请…」选择管理员提供的 `.paperbridge`。使用通用设置时，核对地址与群组，填写姓名、邮箱和申请身份，通过熟悉的私聊渠道把 Zotero 数字 ID 和设备核对码发给管理员。审批通过后插件自动核验回执。若收到的是旧版单人邀请，仅限本人设备使用。
 
@@ -22,7 +22,7 @@
 
 **阅读**　展开条目，双击附件。插件只管理指定群组里的附件。个人文库和其他群组保留原同步设置。
 
-**发布**　手动添加存储型附件，先同步题录，选中附件或带图片的笔记，点「发布所选附件…」。支持 PDF、单文件 HTML 快照和 PNG、JPEG、GIF、WebP 图片。指定群组的其他文件类型请保留原件，当前不会传输。组内仅分享通用服务器设置，切勿分享个人邀请和本机配置。
+**发布**　确认群组开启自动上传后，在本机加入获准共享的 PDF、单文件 HTML 或 PNG、JPEG、GIF、WebP。仅本地新增的存储型附件参与排队。仅添加题录不会产生文件。历史附件或手动模式可用「发布所选附件…」。不支持的格式请保留原件。组内仅分享通用服务器设置。
 
 ## How it works
 

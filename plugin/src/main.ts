@@ -1,3 +1,4 @@
+import { includesType, policyModes } from './policy.ts';
 import { Application, names, storeReceipt, exportServer } from './applications.ts';
 import { stateLabel, requestForm, progressPanel, managePanel, closePanel } from './member-ui.ts';
 export { runKeygen } from './invitation.ts';
@@ -94,6 +95,12 @@ export class Controller {
     if(config.daily&&this.transport instanceof Transport){
       this.transport.onMembership=(member,write)=>{
         if(!this.running||!this.sameAccount())return;
+        if(member && (this.state.lastPolicy?.revision!==member.policy?.revision || this.state.lastWrite!==write)){
+          this.state.lastPolicy=member.policy;
+          this.state.lastWrite=write;
+          void this.save().catch(()=>{this.queueError='queue_failed'});
+          this.wakeQueue(250);
+        }
         const role=member?.deviceId+'-'+member?.role+'-'+write;
         if(role!==this.lastRole){
           this.lastRole=role;
@@ -204,8 +211,10 @@ export class Controller {
     if (this.state.isolationFault) this.notifyIsolationFault();
     this.notifierId = z.Notifier.registerObserver(
       {
-        notify: (event: string, type: string, ids: number[]) => {
+        notify: (event: string, type: string, ids: number[], data?: any) => {
           if (!this.running || this.restartRequired) return;
+          if(this.config.daily && type==='item' && event==='add' && Array.isArray(ids))
+            return this.localAdds(ids,data);
           // A refresh or a changed annotation never needs a full group scan.
           if (type === 'item' && (event === 'refresh' || event === 'redraw')) return;
           if (
@@ -240,6 +249,57 @@ export class Controller {
     );
     if (this.config.daily) this.stopUpdateWatch = watchHostUpdates(this.h);
     this.wakeQueue(1000);
+  }
+  // The observer only accepts marks placed on a local save in this controller.
+  // It never scans existing rows, downloads or arbitrary modification events.
+  readonly localAddMarker = {};
+  private localAdds(ids: number[], data: any) {
+    if (!this.config.daily || !this.sameAccount() || this.state.isolationFault ||
+        !(this.transport instanceof Transport)) return;
+    let changed=false;
+    for(const id of ids) {
+      if(data?.[id]?.paperBridgeLocalAdd!==this.localAddMarker)continue;
+      try {
+        const item=this.h.Zotero.Items.get(id);
+        if (!item || !this.managed(item) || item.deleted || item.parentItem?.deleted ||
+            !item.library.editable || !item.library.filesEditable || item.attachmentSyncedHash) continue;
+        const key=identityKey(this.identity(item));
+        if(this.state.manifests[key] || this.state.hints?.[key] || this.state.tasks[key])continue;
+        const member=this.membership();
+        const policy=member?.policy ?? this.state.lastPolicy;
+        if(member?.role==='reader' || (this.transport.session?.groups[0]?.write ?? this.state.lastWrite)===false)continue;
+        if(policy && !includesType(policy,attachmentType(item))) continue;
+        const task=this.taskFor(item,'upload');
+        task.auto={generation:policy?.generation ?? 'pending',observedAt:Date.now(),retry:policy?.retry ?? true};
+        task.error='waiting_metadata';
+        changed=true;
+      }catch { /* Unavailable or out-of-scope rows must never initiate a transfer. */ }
+    }
+    if(changed) {
+      this.wakeQueue(500);
+      return this.save().catch(()=>{ this.queueError='queue_failed'; this.refreshStatus(); });
+    }
+  }
+  private policyStatus() {
+    const m=this.membership();
+    if(m?.role==='reader' || (this.transport instanceof Transport && this.transport.session?.groups[0]?.write===false))return '只读 · 按需下载';
+    if(!m?.policy)return this.state.lastPolicy?'等待核验群组策略':'手动发布';
+    return policyModes[m.policy.mode];
+  }
+  private async admitAutomatic(task:Task,item:any) {
+    const auto=task.auto;
+    if (!auto || !this.config.daily || !(this.transport instanceof Transport))throw new GateError('invalid_policy');
+    await this.transport.validateConnection();
+    this.live(item);
+    const member=this.membership(),policy=member?.policy;
+    if(!member || !policy || !includesType(policy,attachmentType(item)) ||
+       (auto.generation==='pending' ? auto.observedAt<policy.enabledAt : auto.generation!==policy.generation))
+      throw new GateError('policy_changed');
+    if(member.role==='reader'||!this.transport.session?.groups[0]?.write)throw new GateError('auto_no_permission');
+    auto.generation=policy.generation;
+    auto.retry=policy.retry;
+    if(!item.synced || !item.version)throw new GateError('waiting_metadata');
+    if(!item.getFilePath() || !(await this.h.IOUtils.exists(item.getFilePath())))throw new GateError('auto_missing');
   }
   private notifyIsolationFault() {
     for (const win of this.windows.keys()) {
@@ -502,7 +562,7 @@ export class Controller {
       throw error;
     }
   }
-  async publish(item: any) {
+  async publish(item: any, queued?:Task) {
     this.writable(item);
     const target = identityKey(this.identity(item));
     const progress = this.activity.begin(item.key, false);
@@ -513,6 +573,8 @@ export class Controller {
       const i = this.identity(item),
         key = identityKey(i);
       let task = this.state.tasks[key];
+      if(queued && (task!==queued || !automatic(queued)))throw new GateError('task_cancelled');
+      if(!queued && task) delete task.auto;
       if (task?.state === 'cancelled') throw new GateError('task_cancelled');
       if (this.state.conflicts[key]) throw new GateError('local_content_changed');
       if (!task)
@@ -533,6 +595,7 @@ export class Controller {
       await this.save();
       try {
         assertBinding(task, this.userId(), this.config.profileId);
+        if(task.auto)await this.admitAutomatic(task,item);
         if (!item.synced || !item.version) throw new GateError('waiting_metadata');
         this.writable(item);
         const source = await this.files.attachmentPath(item);
@@ -551,6 +614,9 @@ export class Controller {
           await this.save();
           return cached;
         }
+        const cap=this.membership()?.policy?.maxBytes;
+        if(cap && (await this.h.IOUtils.stat(source)).size>cap)
+          throw new GateError(cap===104857600?'pdf_over_limit':'policy_size');
         const digest = await this.files.digest(source, attachmentType(item));
         if (this.direct && !sameContent(digest, this.direct.papers[item.key]))
           throw new GateError('content_conflict');
@@ -639,12 +705,14 @@ export class Controller {
         await this.save();
         const beforeSend = () => {
           this.writable(item);
+          if (task.auto && (this.state.paused || this.membership()?.policy?.generation!==task.auto.generation))
+            throw new GateError(this.state.paused?'sync_busy':'policy_changed');
           assertBinding(task, this.userId(), this.config.profileId);
           if (parentAtStart !== (item.parentItem?.key || null)) throw new GateError('parent_changed');
           if (!item.synced || !item.version) throw new GateError('waiting_metadata');
         };
         beforeSend();
-        const published = await this.transport.publish(i, snapshot, manifest, task.operationId, beforeSend);
+        const published = await this.transport.publish(i, snapshot, manifest, task.operationId, beforeSend, task.auto?.generation);
         if (published.mimeType!==mimeType || !sameContent(manifest, published) || published.parentItemKey !== parentAtStart)
           throw new GateError('content_conflict');
         this.writable(item);
@@ -664,7 +732,7 @@ export class Controller {
           error?.retryAfterMs,
         );
         await this.save();
-        if (task.error === 'pdf_over_limit' && this.queueBusy && this.h.Zotero.ProgressWindow) {
+        if ((task.error === 'pdf_over_limit'||task.error==='policy_size') && this.queueBusy && this.h.Zotero.ProgressWindow) {
           const notice = new this.h.Zotero.ProgressWindow({ closeOnClick: true });
           notice.changeHeadline('PaperBridge · 附件超过上限');
           notice.addDescription(describeError(task.error));
@@ -690,6 +758,9 @@ export class Controller {
     task.groupId = identity.groupId;
     task.attachmentKey = identity.attachmentKey;
     task.kind = kind;
+    // A later failed read can reuse the row of an already published upload.
+    // Keep the retry a download across restarts and policy changes.
+    if (kind==='download') delete task.auto;
     return task;
   }
   private wakeQueue(delay = 1000) {
@@ -773,7 +844,7 @@ export class Controller {
         changed = true;
       }
     }
-    if (this.config.autoUpload)
+    if (!this.config.daily && this.config.autoUpload)
       for (const groupId of this.config.groupIds) {
         const library = z.Groups.getLibraryIDFromGroupID(Number(groupId));
         if (!library) continue;
@@ -911,7 +982,7 @@ export class Controller {
         const attempts = task.attempts || 0;
         try {
           if (task.kind === 'download') await this.ensure(item);
-          else await this.publish(item);
+          else await this.publish(item, task);
         } catch (error: any) {
           if (automatic(task) && (task.attempts || 0) === attempts) {
             failed(
@@ -1008,16 +1079,18 @@ export class Controller {
                 ? this.config.webDAV ? '待连接坚果云' : '待连接 OneDrive'
               : expiry && expiry <= Date.now()
                 ? '会话已到期'
-                : this.config.autoUpload ? '自动传输运行中' : '手动发布';
+                : this.config.daily ? this.policyStatus() : this.config.autoUpload ? '自动传输运行中' : '手动发布';
     const activity = this.activity.describe();
     const { summary, details, attention, pending } = queueSummary(this.activeTasks(), mode, Date.now(), activity.label, this.modeName);
+    const policy=this.membership()?.policy;
     const lines = [
       summary,
       this.config.daily ? 'PaperBridge ' + (this.h.pluginVersion ?? '') + ' · 日常 Zotero · 仅接管邀请群组的附件' : this.transport instanceof DirectStorage
         ? (this.config.webDAV ? '坚果云 WebDAV · ' : 'OneDrive 直连 · ') + this.transport.folderName + ' · 限定 ' + Object.keys(this.direct!.papers).length + ' 份 PDF'
         : '服务地址  ' + this.config.endpoint,
       '启用群组  ' + this.config.groupIds.join(', '),
-      (this.config.relay ? '邀请设备 · 自动连接 · ' : '') + '单篇上限 ' + this.config.maxBytes / 1048576 + ' MiB',
+      (this.config.relay ? '邀请设备 · 自动连接 · ' : '') + '上传上限 ' + (policy?.maxBytes ?? this.config.maxBytes) / 1048576 + ' MiB',
+      policy ? '群组策略 · '+policyModes[policy.mode]+' · 自动任务失败'+(policy.retry?'自动重试':'等待手动重试') :
       this.config.autoUpload ? '本地新增 PDF 自动排队发布' : '仅手动发布附件，已提交的待办仍会重试',
     ];
     if (accountOk && this.config.daily) {
@@ -1094,7 +1167,7 @@ export class Controller {
        manage.setAttribute('label','成员管理…'+(member?.pending?'（待审批 '+member.pending+'）':''));
       }
       const publish=doc.getElementById('zgcs-publish');
-      if(this.config.daily && publish)publish.disabled=member?.role==='reader';
+      if(this.config.daily && publish)publish.disabled=member?.role==='reader' || this.transport.session?.groups[0]?.write===false;
       if(!admin && doc.getElementById('paperbridge-panel'))closePanel(win);
       const button = doc.getElementById('paperbridge-activity');
       if (button) {
@@ -1755,7 +1828,7 @@ export class Onboarding {
       const lib = boundGroup(this.h, config.expectedUserId, config.groupIds[0]);
       const role = this.app.grantedRole;
       const text = '已连接 ' + lib.name + (role ? ' · 已授予「'+names[role]+'」' : '') +
-        '。仅接管本群组的附件。双击原附件即可按需读取。';
+        '。仅接管本群组的附件。新增附件按群组策略上传，双击原附件按需读取。';
       if (action === 'auto') this.notify('申请已通过。' + text);
       else s.prompt.alert(win, 'PaperBridge', text);
     } catch (e) {

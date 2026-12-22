@@ -1,8 +1,8 @@
-# PaperBridge 0.13.0 · 日常 Zotero 使用指南
+# PaperBridge 0.14.0 · 日常 Zotero 使用指南
 
 使用日常 Zotero 登录自己的账号，加入管理员指定的群组。插件使用当前文库的原条目、附件和批注，无需另开窗口或创建文库。
 
-[下载 PaperBridge-0.13.0.xpi](https://github.com/CrazyShout/PaperBridge/releases/download/v0.13.0/PaperBridge-0.13.0.xpi) · [GitHub 稳定版与 SHA256SUMS.txt](https://github.com/CrazyShout/PaperBridge/releases/latest)
+[下载 PaperBridge-0.14.0.xpi](https://github.com/CrazyShout/PaperBridge/releases/download/v0.14.0/PaperBridge-0.14.0.xpi) · [GitHub 稳定版与 SHA256SUMS.txt](https://github.com/CrazyShout/PaperBridge/releases/latest)
 
 本版适用于已验证的 Zotero 10.0.11（macOS 和 Windows 11 x64）。Mac 在「Zotero → 设置 → 同步」登录，Windows 在「编辑 → 设置 → 同步」登录。请保留原有文件同步设置。
 
@@ -17,7 +17,7 @@
 
 ## 升级与兼容性
 
-- 0.12.x 已激活的成员先完成待办，直接按上面的第 2 步覆盖安装一次。保留原插件和当前用户配置，不用重新导入邀请。确认版本号后运行「检查服务连接」。0.11.1 独立启动器用户需要先结束旧实例，再为日常 Zotero 单独申请设备授权。
+- 已激活的 0.13.0 设备保留原绑定，无需重新申请。0.12.0 需手动覆盖安装一次。更新后请先运行「检查服务连接」。
 - 从 0.12.1 起，Zotero 定期读取 GitHub 最新稳定版的更新清单。启用自动更新时，它会下载兼容的新版并校验 SHA-256。插件不会替你更改更新偏好。打开「工具 → 插件」进入 PaperBridge 详情，可单独查看允许自动更新的选项。
 - 在「工具 → PaperBridge → 检查更新与兼容性…」查看本机版本、构建号、当前自动更新状态和有无兼容更新。这个操作只检查 PaperBridge。要立即安装，打开「工具 → 插件」并在插件详情或齿轮菜单中选择「Check for Updates」。齿轮菜单可能检查全部插件。若访问 GitHub 失败，稍后重试或从可信管理员处获取相同 XPI。
 - **升级 Zotero 前**先核对[已支持的构建](supported-builds.md)。已绑定的日常版若收到 Zotero 已下载或准备就绪的更新通知，会在检测到未知构建时提醒。外部安装、已经停用的插件等情况可能没有提醒。菜单消失后，官方群组附件将按原偏好处理。请暂停新增和修改组内附件，核对插件状态与群组同步设置，联系管理员。不要强改兼容版本或降级文库。
@@ -25,7 +25,7 @@
 ## 阅读和发布
 
 - 题录、笔记和原生批注仍走 Zotero 数据同步。PaperBridge 获取附件索引，双击原附件时按需下载、核验。不存在额外的 PaperBridge 文库。
-- 新增资料前先查重。将获准分享的文件作为存储型附件加入目标群组并完成 Zotero 数据同步。仅选中一份附件，点「工具 → PaperBridge → 发布所选附件…」。上传笔记图片时选中所属笔记，再确认图片数量。读取和发布都受当前群组权限约束。
+- 先点「工具 → PaperBridge → 检查服务连接」，确认群组、权限及上传模式。把允许共享的文件作为存储型附件加入群组，等待 Zotero 同步题录。自动模式下，新附件将按组内策略上传。仅有题录或外部链接时不会上传文件。旧文件可选中后点「发布所选附件…」。详见[自动上传与群组策略](membership.zh-CN.md#群组同步设置)。
 - 版本更新请新增附件并保留旧版。使用 Zotero 原生批注，在同一份原件上同步即可。不要就地重写、旋转或删页。
 - 目前支持 PDF、单文件 HTML 快照、PNG、JPEG、GIF 和 WebP。选定群组的官方文件传输在插件启用时整体暂停。多文件快照和其他不支持的文件类型请保留原件，不能依赖本插件分发。外部链接仍是链接。每份文件上限以服务配置为准，100 MiB 等于 104,857,600 字节。超限请联系作者 Yunjiang XU 说明文件大小及用途。
 

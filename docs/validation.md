@@ -1,12 +1,14 @@
 # Verification scope
 
-Versions 0.12 and 0.13 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
+Versions 0.12 through 0.14 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
 
 ## Automated coverage
 
 The [test guide](../tests/README.md) describes the reproducible checks. They exercise permission changes, operator renewal, invitation replay, withdrawal, cache integrity, retry behavior, conflict handling, installation and packaging. The public build adds checks for deployment-specific storage and the forwarding username. Normal CI uses synthetic records, local HTTP listeners and simulated upstream services. No personal library or cloud credentials are required.
 
 ## Desktop and service trials
+
+For 0.14, two authenticated test accounts on macOS and Windows 11 x64 used the packaged plugin code with an isolated driver on Zotero 10.0.11. Five prior papers stayed out of the queue. Each device added a new test copy of a different paper. The opposite device fetched each from an empty local path and verified its digest. One test restarted Zotero before metadata sync. The ordinary member received the owner’s switch to manual. Additional native tests used synthetic fixtures, including manual fallback, images, single-file snapshots and a personal-library copy. An in-flight policy change was tested with local SQLite and simulated cloud storage.
 
 The 0.13 plugin was exercised in temporary Zotero 10.0.11 profiles on macOS and Windows 11 x64. The native driver checks the form, role selection, confirmation prompts, approval downgrade, rejection, revocation, library isolation and sample files with simulated users and responses. The service tests use a real SQLite store and synthetic upstream data. A separate live owner check covered profile export, a self-test application, receipt retrieval, prevention of self-review and withdrawal. This does not establish that a second real member completed enrollment.
 

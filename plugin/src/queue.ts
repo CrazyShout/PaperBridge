@@ -9,6 +9,8 @@ export type Task = {
   kind?: 'upload' | 'download';
   groupId?: string;
   attachmentKey?: string;
+  // Only post-commit local add events in a daily profile can set this field.
+  auto?: { generation: string; observedAt: number; retry: boolean };
   attempts?: number;
   nextAttemptAt?: number;
   parentItemKey?: string | null;
@@ -17,7 +19,17 @@ export function failed(task: Task, code: string, now = Date.now(), retryAfterMs 
   task.state = classify(code);
   task.error = code;
   task.attempts = (task.attempts || 0) + 1;
-  const backoff = Math.min(60000, 2000 * 2 ** Math.min(task.attempts - 1, 5));
+  const backoff =
+    task.auto && code === 'waiting_metadata'
+      ? 8000
+      : Math.min(60000, 2000 * 2 ** Math.min(task.attempts - 1, 5));
+  if (
+    task.auto &&
+    !task.auto.retry &&
+    task.state === 'retry_wait' &&
+    !['plugin_stopped', 'sync_busy', 'source_changing'].includes(code)
+  )
+    task.state = 'blocked';
   if (automatic(task)) task.nextAttemptAt = now + Math.max(backoff, retryAfterMs);
   else delete task.nextAttemptAt;
 }

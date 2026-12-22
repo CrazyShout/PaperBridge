@@ -1399,3 +1399,204 @@ test('missing upstream MIME can never authorize a non-PDF attachment', async () 
   await assert.rejects(c.publish(item), /invalid_metadata/);
   await c.stop();
 });
+async function newDevice() {
+  const f = await dailyHarness(),
+    { c, z, h, item, file, bytes } = f;
+  // The older fixture flips daily after construction. Match the daily journal
+  // location selected by the actual controller constructor for snapshot tests.
+  (c as any).stateDir = path.join(f.root, 'paperbridge-' + c.config.profileId);
+  (c as any).statePath = path.join((c as any).stateDir, 'state.json');
+  let observer: any;
+  h.setTimeout = () => 0;
+  z.Notifier.registerObserver = (o: any) => {
+    observer = o;
+    return 1;
+  };
+  z.Items.get = () => item;
+  z.Items.getByLibraryAndKeyAsync = async () => item;
+  z.Items.getAll = () => assert.fail('must not scan history');
+  item.isAnnotation = () => false;
+  item.synced = false;
+  item.version = 0;
+  item.getFilePath = () => file;
+  await writeFile(file, bytes);
+  const m: any = {
+    role: 'member',
+    groupId: '123',
+    deviceId: randomUUID(),
+    policy: {
+      mode: 'all',
+      maxBytes: 4096,
+      retry: true,
+      generation: randomUUID(),
+      revision: randomUUID(),
+      enabledAt: Date.now() - 1000,
+    },
+  };
+  c.transport.session = { membership: m, groups: [{ groupId: '123', write: true }] };
+  c.transport.validateConnection = async () => {};
+  c.transport.changes = async () => undefined;
+  let sends = 0;
+  c.transport.publish = async (_i, _s, manifest, _o, check, gen) => {
+    check();
+    assert.equal(gen, m.policy.generation);
+    sends++;
+    return manifest;
+  };
+  await c.initialize();
+  const add = async (extra: any = {}) => {
+    const env: any = { isNew: true, options: {}, notifierData: {}, ...extra };
+    await z.Item.prototype._saveData.call(item, env);
+    await observer.notify('add', 'item', [1], { 1: env.notifierData });
+  };
+  const sync = () => {
+    item.synced = true;
+    item.version = 1;
+  };
+  const run = () => (c as any).runQueue();
+  return { ...f, add, sync, run, m, sends: () => sends, notify: observer.notify };
+}
+test('daily auto uses only local committed new events, waits for metadata and deduplicates', async () => {
+  const f = await newDevice(),
+    { c, item, run, add, m } = f;
+  await run();
+  await f.notify('add', 'item', [1], {});
+  await f.notify('modify', 'item', [1], { 1: { paperBridgeLocalAdd: c.localAddMarker } });
+  assert.deepEqual(c.state.tasks, {});
+  await add();
+  await add();
+  const [task] = Object.values(c.state.tasks);
+  assert.equal(task.auto.generation, m.policy.generation);
+  await run();
+  assert.equal(f.sends(), 0);
+  assert.equal(task.error, 'waiting_metadata');
+  f.sync();
+  task.nextAttemptAt = 0;
+  await run();
+  assert.equal(f.sends(), 1);
+  assert.equal(task.state, 'ready');
+  await add();
+  await run();
+  assert.equal(f.sends(), 1);
+  assert.equal(Object.keys(c.state.tasks).length, 1);
+  await c.stop();
+});
+test('daily ignores received items, previous rows, linked files, other libraries, reader and disabled modes', async () => {
+  const f = await newDevice(),
+    { add, c, z, item, m } = f;
+  await add({ isNew: false });
+  await add({ options: { skipNotifier: true } });
+  item.version = 2;
+  item.synced = true;
+  await add();
+  item.version = 0;
+  item.synced = false;
+  item.attachmentSyncedHash = 'a'.repeat(32);
+  await add();
+  item.attachmentSyncedHash = null;
+  item.isStoredFileAttachment = () => false;
+  await add();
+  item.isStoredFileAttachment = () => true;
+  for (const id of [1, 3]) {
+    item.libraryID = id;
+    await add();
+  }
+  item.libraryID = 2;
+  m.role = 'reader';
+  await add();
+  m.role = 'member';
+  m.policy.mode = 'manual';
+  await add();
+  m.policy.mode = 'pdf';
+  item.isPDFAttachment = () => false;
+  item.attachmentContentType = 'image/png';
+  await add();
+  m.policy.mode = 'all';
+  item.deleted = true;
+  await add();
+  item.deleted = false;
+  item.save = async (options: any) =>
+    z.Item.prototype._saveData.call(item, { options, isNew: true, notifierData: {} });
+  await z.Sync.Data.Local._saveObjectFromJSON(item, {}, { notifierQueue: {} });
+  await f.run();
+  assert.deepEqual(c.state.tasks, {});
+  await c.stop();
+});
+test('policy change does not revive old work and manual publishing remains explicit', async () => {
+  const f = await newDevice(),
+    { add, c, item, m } = f;
+  await add();
+  f.sync();
+  const task = Object.values(c.state.tasks)[0];
+  m.policy.generation = randomUUID();
+  await f.run();
+  assert.equal(f.sends(), 0);
+  assert.equal(task.error, 'policy_changed');
+  assert.equal(task.state, 'blocked');
+  m.policy.mode = 'manual';
+  c.transport.publish = async (_i, _s, manifest, _o, check, g) => {
+    check();
+    assert.equal(g, undefined);
+    return manifest;
+  };
+  await c.publish(item);
+  assert.equal(task.state, 'ready');
+  assert(!task.auto);
+  await c.stop();
+});
+test('auto tasks stop when size or retry policy forbids transfer, survive restart validation', async () => {
+  const { validateState } = await import('../plugin/src/state.ts');
+  for (const scenario of ['size', 'retry', 'delete', 'reader', 'unknown', 'offline']) {
+    const f = await newDevice(),
+      { add, c, item, m } = f;
+    if (scenario === 'retry') m.policy.retry = false;
+    if (scenario === 'unknown') delete (c.transport as any).session;
+    await add();
+    f.sync();
+    const task = Object.values(c.state.tasks)[0];
+    assert.equal(
+      validateState(JSON.parse(JSON.stringify(c.state)), c.config, path).tasks[identityKey(f.manifest)].auto
+        ?.generation,
+      task.auto?.generation,
+    );
+    if (scenario === 'size') m.policy.maxBytes = 8;
+    if (scenario === 'delete') item.deleted = true;
+    if (scenario === 'reader') m.role = 'reader';
+    if (scenario === 'offline' || scenario === 'retry')
+      c.transport.validateConnection = async () => {
+        throw new GateError('transport_failed');
+      };
+    await f.run();
+    assert.equal(f.sends(), 0);
+    assert.equal(
+      task.state,
+      scenario === 'offline'
+        ? 'retry_wait'
+        : scenario === 'delete'
+          ? 'cancelled'
+          : scenario === 'reader'
+            ? 'needs_auth'
+            : 'blocked',
+      scenario,
+    );
+    await c.stop();
+  }
+});
+test('a failed download after automatic publication leaves a reloadable download task', async () => {
+  const { validateState } = await import('../plugin/src/state.ts');
+  const f = await newDevice();
+  await f.add();
+  f.sync();
+  await f.run();
+  await unlink(f.file);
+  f.c.transport.download = async () => {
+    throw new GateError('transport_failed');
+  };
+  await assert.rejects(f.c.ensure(f.item), /transport_failed/);
+  const restored = validateState(JSON.parse(JSON.stringify(f.c.state)), f.c.config, path);
+  const task = restored.tasks[identityKey(f.manifest)];
+  assert.equal(task.kind, 'download');
+  assert.equal(task.auto, undefined);
+  assert.equal(f.sends(), 1);
+  await f.c.stop();
+});

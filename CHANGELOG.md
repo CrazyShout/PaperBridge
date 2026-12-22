@@ -1,5 +1,11 @@
 # PaperBridge changes
 
+## 0.14.0 · Automatic uploads and group policy
+
+- Journal new local group attachments on creation and wait for Zotero metadata sync. Keep historical files, other libraries and received copies out of automatic discovery.
+- Group administrators choose manual publication, automatic PDF upload or all supported formats, along with an upload cap and retry preference. Existing groups default to manual until enabled.
+- Check the current policy on the service before admission and publication. Preserve on-demand reading, manual publication and immutable versions.
+
 ## 0.13.0 · Device approvals
 
 - Import a shared Baidu / OpenList server profile, request a role and check or withdraw the application in Zotero. Preserve the one-device invitation path for existing users.

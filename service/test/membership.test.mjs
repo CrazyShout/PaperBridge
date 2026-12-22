@@ -12,7 +12,7 @@ import { ZoteroAuthority } from '../zotero.mjs';
 
 const pub = () => 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI' + randomBytes(32).toString('base64').slice(0, 43);
 const secret = () => randomBytes(32).toString('hex');
-async function fixture(t) {
+async function fixture(t, backend = {}) {
   const config = {
     stateDir: await mkdtemp(path.join(tmpdir(), 'pb-approvals-')),
     storageNamespace: 'unit_test_ns',
@@ -65,7 +65,7 @@ async function fixture(t) {
             },
       ),
   });
-  const run = () => startService(config, { authority, backend: {} });
+  const run = () => startService(config, { authority, backend });
   const running = await run();
   let current = running;
   t.after(async () => {
@@ -127,6 +127,7 @@ async function fixture(t) {
     config,
     state,
     db: running.store.db,
+    port: running.port,
     manage,
     http,
     sponsor,
@@ -292,4 +293,132 @@ test('bounded public receipt rate leaves other sources and device management usa
   await f.manage(f.admin, { action: 'list' });
   fixed += 2000;
   await check('192.0.2.1', 200);
+});
+test('policy is scoped, opt-in, revision checked, persistent, and cannot expand the service cap', async (t) => {
+  const f = await fixture(t);
+  const device = f.client(),
+    manager = f.client('9', 'admin');
+  for (const c of [device, manager]) {
+    await c.apply();
+    await c.decide();
+  }
+  const session = async (token) => (await f.http('session', token)).membership.policy;
+  const start = await session(f.admin);
+  assert.equal(start.mode, 'manual');
+  const update = { action: 'policy', mode: 'all', revision: start.revision, retry: true, maxBytes: 10485760 };
+  await f.manage(device.token, update, 403);
+  await f.manage(f.sibling, update, 403);
+  for (const patch of [
+    { mode: 'force' },
+    { retry: 0 },
+    { maxBytes: 104857601 },
+    { maxBytes: 512 },
+    { extra: 1 },
+    { groupId: '123' },
+  ])
+    await f.manage(f.admin, { ...update, ...patch }, 400);
+  const live = await f.manage(f.admin, update);
+  assert.equal(live.mode, 'all');
+  assert.deepEqual(await session(device.token), live);
+  assert.deepEqual((await f.manage(manager.token, { action: 'list' })).policy, live);
+  await f.manage(manager.token, { ...update, mode: 'manual' }, 409);
+  const reduced = await f.manage(manager.token, {
+    ...update,
+    revision: live.revision,
+    maxBytes: 1048576,
+    retry: false,
+  });
+  assert.equal(live.generation, reduced.generation);
+  assert.notEqual(live.revision, reduced.revision);
+  await f.restart();
+  assert.deepEqual(await session(f.admin), reduced);
+  f.state.editing = 'admins';
+  await f.manage(manager.token, { ...update, revision: reduced.revision }, 403);
+  const stopped = await f.manage(f.admin, { ...update, revision: reduced.revision, mode: 'manual' });
+  const resumed = await f.manage(f.admin, { ...update, revision: stopped.revision });
+  assert.notEqual(resumed.generation, live.generation);
+  assert.equal(resumed.retry, true);
+});
+test('policy denies stale automatic requests, oversized manual requests and unexpected formats', async (t) => {
+  const f = await fixture(t);
+  const { authorizePolicy } = await import('../policy.mjs');
+  const session = { issuer: '7' };
+  const update = { action: 'policy', mode: 'pdf', maxBytes: 1048576, retry: true, revision: 'initial' };
+  const p = await f.manage(f.admin, update);
+  const admit = (gen, mimeType = 'application/pdf', size = 10) =>
+    authorizePolicy(f.db, f.config, session, '123', { mimeType, size }, gen);
+  admit(p.generation);
+  admit(undefined, 'image/png');
+  assert.throws(() => admit(p.generation, 'image/png'), /policy_changed/);
+  assert.throws(() => admit(undefined, 'image/png', 1048577), /policy_size/);
+  assert.throws(() => admit(randomUUID()), /policy_changed/);
+  await f.manage(f.admin, { ...update, revision: p.revision, mode: 'manual' });
+  assert.throws(() => admit(p.generation), /policy_changed/);
+  admit(undefined);
+});
+test('switching off during readback blocks commit, stale and queued PUTs while manual remains available', async (t) => {
+  const entered = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  const objects = new Map();
+  const f = await fixture(t, {
+    async ensure(key, bytes) {
+      objects.set(key, bytes);
+    },
+    async read(key) {
+      entered.resolve();
+      await release.promise;
+      return objects.get(key);
+    },
+  });
+  const actor = f.client();
+  await actor.apply();
+  await actor.decide();
+  const old = f.authority.inspect.bind(f.authority);
+  f.authority.inspect = async (k, g, i, w, parent, context) => {
+    if (!i) return old(k, g, i, w, parent, context);
+    return {
+      userId: '8',
+      write: true,
+      metadata: { key: i, version: 1, parentItemKey: null, hasOfficialFile: false },
+    };
+  };
+  const toggle = { action: 'policy', mode: 'all', maxBytes: 1048576, retry: true, revision: 'initial' };
+  const policy = await f.manage(f.admin, toggle);
+  const put = async (key, generation, bytes = Buffer.from('%PDF-1.7\nfixture\n%%EOF')) => {
+    const headers = {
+      Authorization: 'Bearer ' + actor.token,
+      'X-Content-SHA256': sha(bytes),
+      'X-Operation-ID': randomUUID(),
+      'Content-Type': 'application/pdf',
+    };
+    if (generation) headers['X-PaperBridge-Auto'] = generation;
+    const r = await fetch('http://127.0.0.1:' + f.port + '/v1/groups/123/items/' + key, {
+      method: 'PUT',
+      headers,
+      body: bytes,
+    });
+    const data = await r.json();
+    return { code: r.status, result: data.error || data.status };
+  };
+  const first = put('TEST1234', policy.generation);
+  await Promise.race([
+    entered.promise,
+    first.then(() => {
+      throw Error('no remote readback');
+    }),
+  ]);
+  const queued = put('TEST1235', policy.generation);
+  try {
+    await f.manage(f.admin, { ...toggle, revision: policy.revision, mode: 'manual' });
+  } finally {
+    release.resolve();
+  }
+  const denied = { code: 409, result: 'policy_changed' };
+  assert.deepEqual(await first, denied);
+  assert.deepEqual(await queued, denied);
+  assert.deepEqual(await put('TEST1236', policy.generation), denied);
+  assert.equal(objects.size, 1);
+  assert.equal(f.db.prepare('select count(*) as n from manifests').get().n, 0);
+  assert.deepEqual(await put('TEST1237', null, Buffer.alloc(1048577)), { code: 413, result: 'policy_size' });
+  assert.deepEqual(await put('TEST1238', null), { code: 200, result: 'ready' });
 });

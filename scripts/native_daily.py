@@ -48,7 +48,7 @@ def run(executable, root):
                    cwd=executable.parent, capture_output=True, check=True, timeout=90)
     report = json.loads((root / "native.json").read_bytes())
     print(json.dumps(report))
-    if report.get("result") != "pass" or len(report.get("checks", [])) != 38:
+    if report.get("result") != "pass" or len(report.get("checks", [])) != 50:
         raise RuntimeError("Incomplete native checks")
 
 

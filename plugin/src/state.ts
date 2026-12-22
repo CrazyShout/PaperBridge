@@ -1,6 +1,7 @@
 import { GateError, identityKey, validateManifest, type Manifest } from '../../shared/model.ts';
 import type { Config, Host } from './host.ts';
 import { validateRelay } from './member-relay.ts';
+import { parsePolicy, validGeneration, type UploadPolicy } from './policy.ts';
 import type { Task } from './queue.ts';
 
 export type State = {
@@ -12,6 +13,8 @@ export type State = {
   conflicts: Record<string, string>;
   isolationFault?: boolean;
   paused?: boolean;
+  lastPolicy?:UploadPolicy;
+  lastWrite?:boolean;
   retiredTasks?: Record<string, Task>;
   publicationCursors?: Record<string, string>;
   hints?: Record<string, Manifest>;
@@ -110,6 +113,11 @@ export function validateState(state: State, config: Config, p: Host['PathUtils']
   )
     throw new GateError('invalid_state');
   if (state.userId !== config.expectedUserId) throw new GateError('account_changed');
+  if (!optionalBoolean(state.lastWrite)) throw new GateError('invalid_state');
+  if (state.lastPolicy !== undefined) {
+    if(!config.daily)throw new GateError('invalid_state');
+    state.lastPolicy=parsePolicy(state.lastPolicy,config.maxBytes);
+  }
   if (state.publicationCursors !== undefined &&
       (!isRecord(state.publicationCursors) || Object.entries(state.publicationCursors).some(([key, value]) =>
         !/^[a-zA-Z0-9_-]{8,64}\/[1-9][0-9]{0,14}$/.test(key) ||
@@ -133,6 +141,9 @@ export function validateState(state: State, config: Config, p: Host['PathUtils']
       task.profileId !== config.profileId ||
       task.userId !== state.userId ||
       !taskStates.has(task.state) ||
+      (task.auto!==undefined && (!config.daily || task.kind!=='upload' || !isRecord(task.auto) ||
+        (task.auto.generation!=='pending' && !validGeneration(task.auto.generation)) ||
+        !Number.isSafeInteger(task.auto.observedAt) || task.auto.observedAt<=0 || typeof task.auto.retry!=='boolean')) ||
       !task.kind ||
       !['upload', 'download'].includes(task.kind) ||
       !isGroup(task.groupId) ||

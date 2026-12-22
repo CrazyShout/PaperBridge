@@ -1,5 +1,9 @@
 # PaperBridge manifest service
 
+## Automatic uploads (0.14)
+
+Upgrade the private service first and [configure the group policy](../docs/operations.md#group-upload-policy-in-014) through an authorized administrator device. The 0.13 group profile remains compatible. Existing server configurations default to manual publication. Keep the absolute size limit high enough for every existing file.
+
 ## Group-wide settings (0.13)
 
 Follow the [operator runbook](../docs/operations.md) to opt into device approvals on an existing sponsored deployment. Group members may share the exported server profile. Keep legacy invitations private. A public proxy may route only the exact apply and receipt endpoints. Management and file transfer stay on the restricted connection.

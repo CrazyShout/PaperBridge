@@ -1,3 +1,4 @@
+import { groupPolicy, setGroupPolicy } from './policy.mjs';
 import { isIP } from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { fail, sha, uuid } from './common.mjs';
@@ -93,7 +94,7 @@ export function sessionMembership(store, c, session) {
   const role = roleFor(store, c, session);
   if (!role) return;
   const m = c.membership;
-  const meta = { role, groupId: m.groupId, deviceId: session.owner };
+  const meta = { role, groupId: m.groupId, deviceId: session.owner, policy:groupPolicy(store.db,c) };
   if (role === 'admin' || role === 'owner') {
     expire(store.db);
     const queue = store.db
@@ -311,6 +312,7 @@ function view(store, c, manager, who) {
     .all(m.siteId, m.groupId, sponsor(store, c).owner, manager);
   return {
     role: manager,
+    policy:groupPolicy(db,c),
     groupId: m.groupId,
     items: rows.map((row) => {
       const { name, email } = JSON.parse(store.unseal(row.contact));
@@ -349,17 +351,19 @@ async function manage(store, c, authority, token, session, data) {
     )
       throw denied();
   };
-  if (!['list', 'profile', 'approve', 'reject', 'revoke'].includes(data?.action))
+  if (!['list', 'profile', 'policy', 'approve', 'reject', 'revoke'].includes(data?.action))
     throw fail(400, 'invalid_application');
   exact(
     data,
     ['list', 'profile'].includes(data.action)
       ? 'action'
+      : data.action === 'policy' ? 'action revision mode maxBytes retry'
       : data.action === 'approve'
         ? 'action id role code'
         : 'action id',
   );
   await verifyAccount(store, c, authority, account, true, { userId: session.userId, check });
+  if (data.action === 'policy') return setGroupPolicy(db,c,session.owner,data);
   if (data.action === 'profile') {
     if (role !== 'owner') throw denied();
     return serverProfile(c);

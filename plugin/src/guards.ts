@@ -210,6 +210,11 @@ export class ZoteroGuards {
           if (!c.isRunning || (c.config.daily && !c.scopedLibrary(this.libraryID)))
             return original.call(this, env, ...rest);
           const remote = remoteSaves.get(this)?.has(env.options.notifierQueue);
+          // Mark only a new local stored attachment, never an incoming sync object.
+          // Zotero delivers the mark to its add observer after transaction commit.
+          if (c.config.daily && env.isNew && !remote && !this.version && !this.synced &&
+              this.isStoredFileAttachment?.() && env.notifierData && !env.options.skipNotifier)
+            env.notifierData.paperBridgeLocalAdd = c.localAddMarker;
           const changed = this._changed || {},
             primary = Object.keys(changed.primaryData || {});
           const syncMetadataOnly =

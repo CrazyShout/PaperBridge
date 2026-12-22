@@ -173,7 +173,19 @@ async function startup({ rootURI }) {
         pending: 1,
         notice: 1,
       };
-      c.transport.session = { membership, groups: [{ groupId: membership.groupId, write: true }] };
+      c.transport.session = {
+        membership,
+        maxBytes: 104857600,
+        groups: [{ groupId: membership.groupId, write: true }],
+      };
+      membership.policy = {
+        mode: 'manual',
+        generation: 'initial',
+        revision: 'initial',
+        retry: true,
+        maxBytes: 104857600,
+        enabledAt: 0,
+      };
       const pending = {
         name: 'Test member',
         email: 'member@example.org',
@@ -197,7 +209,17 @@ async function startup({ rootURI }) {
       };
       c.transport.validateConnection = async () => {};
       c.transport.manage = async (data) => {
-        if (data.action === 'list') return { role: 'owner', groupId: membership.groupId, items };
+        if (data.action === 'list')
+          return { role: 'owner', groupId: membership.groupId, items, policy: membership.policy };
+        if (data.action === 'policy') {
+          membership.policy = {
+            ...data,
+            generation: '31204105-0101-4101-8101-321000000000',
+            revision: '41100000-0101-4101-8101-321000000000',
+            enabledAt: Date.now(),
+          };
+          return membership.policy;
+        }
         decisions.push(data);
         items = data.action === 'approve' ? [{ ...pending, status: 'approved', role: data.role }] : [];
         return { ok: true };
@@ -253,6 +275,18 @@ async function startup({ rootURI }) {
       button('拒绝').click();
       await waitUntil(() => find('panel')?.textContent.includes('暂无待审批'));
       check(decisions[2]?.action === 'reject' && prompts.length === 3, 'reject-confirmed');
+      button('群组同步设置').click();
+      await waitUntil(() => button('保存群组设置'));
+      check(find('panel').querySelector('select').value === 'manual', 'manual-initial-policy');
+      find('panel').querySelector('select').value = 'all';
+      button('保存群组设置').click();
+      await waitUntil(() => find('panel').textContent.includes('已保存到服务器'));
+      check(
+        membership.policy.mode === 'all' &&
+          prompts.length === 4 &&
+          find('panel').textContent.includes('已保存到服务器'),
+        'save-policy',
+      );
       host.Services = Services;
       membership.role = 'member';
       delete membership.pending;
@@ -304,10 +338,17 @@ async function startup({ rootURI }) {
           uploads++;
           return manifest;
         };
+        const newTask = Object.values(c.state.tasks).find((t) => t.attachmentKey === item.key);
+        check(
+          newTask?.auto?.generation === membership.policy.generation && newTask.state === 'waiting_metadata',
+          'auto-enqueue-' + name,
+        );
         item.version = 1;
         item.synced = true;
         await item.saveTx({ skipSyncedUpdate: true });
-        await c.publish(item);
+        c.transport.changes = async () => undefined;
+        await c.runQueue();
+        check(uploads === 1 && newTask.state === 'ready', 'auto-upload-' + name);
         await c.publish(item);
         check(
           uploads === 1 && (await IOUtils.computeHexDigest(dest, 'sha256')) === digest.sha256,
@@ -326,6 +367,30 @@ async function startup({ rootURI }) {
         contentType: 'application/pdf',
       });
       check(!c.managed(target), 'skip-personal-pdf');
+      check(Object.keys(c.state.tasks).length === 3, 'no-extra-uploads');
+      const duplicate = await Zotero.DB.executeTransaction(async () =>
+        Zotero.Attachments.copyAttachmentToLibrary(target, a.libraryID),
+      );
+      check(
+        duplicate.key !== target.key &&
+          Object.values(c.state.tasks).some((t) => t.attachmentKey === duplicate.key && t.auto),
+        'personal-copy-event',
+      );
+      check(
+        (await IOUtils.computeHexDigest(duplicate.getFilePath(), 'sha256')) ===
+          (await IOUtils.computeHexDigest(target.getFilePath(), 'sha256')),
+        'personal-copy-unchanged',
+      );
+      membership.policy.mode = 'manual';
+      const manual = await Zotero.Attachments.importFromFile({
+        file: PathUtils.join(root, 'sample.pdf'),
+        libraryID: a.libraryID,
+        contentType: 'application/pdf',
+      });
+      check(
+        !Object.values(c.state.tasks).some((t) => t.attachmentKey === manual.key),
+        'disabled-ignores-new-local',
+      );
       check(
         !(await IOUtils.exists(PathUtils.join(Zotero.DataDirectory.dir, 'group-cloud-sync'))),
         'no-legacy-directory',

@@ -30,6 +30,10 @@ On supported builds the file engine checks `Storage.Local.getEnabledForLibrary` 
 
 Group data sync may include notes, annotations and indexed text depending on Zotero settings. Anyone with access to the service host, a complete state backup or a readable provider object may have access to sensitive data. See [security](../SECURITY.md).
 
+## Automatic publication in daily profiles
+
+The daily integration marks newly created local stored attachments during the native save and accepts that mark only on the corresponding committed add event. A native incoming sync queue, an existing version, a download, a modification or a different group cannot independently create an automatic task. The daily profile never uses the legacy full-library discovery scan. It journals the operation before waiting for the official record, and reuses it across restarts. Only a live writable session and a matching policy generation permit a new automatic upload. The optional policy is kept separately from the SSH binding. The group upload limit does not lower the read limit.
+
 ## Publication
 
 1. The client binds a task to a profile, Zotero user, namespace, group and attachment key. The identity also fixes the official API origin. Local paths come from Zotero. The service never supplies a destination path.

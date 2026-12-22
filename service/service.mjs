@@ -1,3 +1,4 @@
+import { authorizePolicy } from './policy.mjs';
 import { membershipHandler, sessionMembership } from './membership.mjs';
 import { formats, leaf, validPrefix } from './formats.mjs';
 import http from 'node:http';
@@ -410,6 +411,7 @@ export async function startService(config, injected = {}) {
       const identity = groupId + '/' + attachmentKey;
       if (!session.groups.includes(groupId) || !config.groups.includes(groupId))
         throw fail(403, 'permission_denied');
+      const metadata = req.method === 'PUT' ? validateMetadata(req, config) : null;
       const checkSession = (write) => {
         const current = store.session(token);
         if (
@@ -420,12 +422,13 @@ export async function startService(config, injected = {}) {
           throw fail(401, 'needs_auth');
         if (!current.groups.includes(groupId) || (write && !current.write))
           throw fail(403, 'permission_denied');
+        if (write) authorizePolicy(store.db,config,current,groupId,metadata,req.headers['x-paperbridge-auto']);
         return current;
       };
       const readContext = { beforeNetwork: () => checkSession(false) },
         writeContext = { beforeNetwork: () => checkSession(true) };
       if (req.method !== 'GET' && (req.method !== 'PUT' || content)) throw fail(405, 'method_not_allowed');
-      const metadata = req.method === 'PUT' ? validateMetadata(req, config) : null;
+      if (metadata) checkSession(true);
       const authorize = async (write, parent, options = {}) => {
         checkSession(write);
         const current = await authority.inspect(session.key, groupId, attachmentKey, write, parent, {

@@ -433,7 +433,7 @@ export async function enrollDevice(h: Host, win: any, invite: Invitation, active
         '）\n账号 ID　' +
         userId +
         '\n权限　' +
-        (invite.write ? '下载与手动发布' : '仅下载') +
+        (invite.write ? '下载和发布，新增附件按群组策略上传' : '仅下载') +
         '\n\n仅此群组的附件传输将由 PaperBridge 接管。个人文库和其他群组保持原设置。' +
         '\n服务可读取共享附件。确认邀请来自可信的群组管理员，并激活此电脑？',
     )

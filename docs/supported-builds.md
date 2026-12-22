@@ -2,16 +2,16 @@
 
 PaperBridge wraps internal desktop entry points. Both the installation version range and the runtime version, OS and BuildID must match. The add-on may be disabled by Zotero before the startup diagnostic can run. A missing PaperBridge menu means protection is unavailable. Pause shared file changes and verify compatibility before continuing.
 
-## Supported in PaperBridge 0.13.0
+## Supported in PaperBridge 0.14.0
 
 | Zotero | Platform | BuildID | Evidence |
 | --- | --- | --- | --- |
-| 10.0.11 | macOS | `20261216160235` | Native 0.13 application, approval and isolation checks with synthetic fixtures |
-| 10.0.11 | Windows x64 | `20261216210303` | Native 0.13 application, approval and isolation checks with synthetic fixtures |
+| 10.0.11 | macOS | `20261216160235` | Native 0.14 policy and isolation checks, authenticated two-way test group transfer |
+| 10.0.11 | Windows x64 | `20261216210303` | Native 0.14 policy and isolation checks, authenticated two-way test group transfer |
 
 ## Archived builds
 
-These older builds were used for previous pilots and are outside the 0.13.0 manifest range.
+These older builds were used for previous pilots and are outside the 0.14.0 manifest range.
 
 | Zotero | Platform | BuildID | Evidence |
 | --- | --- | --- | --- |

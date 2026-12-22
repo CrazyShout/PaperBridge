@@ -1,3 +1,4 @@
+import { parsePolicy, policyModes } from './policy.ts';
 import { GateError } from '../../shared/model.ts';
 import { names, roles, validForm, type Contact, type Role, type Application } from './applications.ts';
 import type { Host } from './host.ts';
@@ -17,8 +18,8 @@ export const stateLabel: Record<string, string> = {
 };
 const info: Record<Role, string> = {
   reader: '按需下载并阅读组内附件。',
-  member: '下载附件，手动发布新附件。',
-  admin: '下载和发布附件，审批普通成员、撤销普通设备。',
+  member: '下载附件，按群组策略自动上传新增附件，也可手动发布。',
+  admin: '下载和发布附件，管理同步策略，审批普通成员和撤销普通设备。',
 };
 function layout(win: any, title: string, subtitle: string, size: number, onClose: () => void) {
   const doc = win.document;
@@ -300,8 +301,112 @@ export async function managePanel(
           tab === id ? ui.primary : '',
         );
       }
+      if (list.policy)
+        button(
+          tabs,
+          '群组同步设置',
+          () => {
+            tab = 'policy';
+            void reload();
+          },
+          tab === 'policy' ? ui.primary : '',
+        );
       button(tabs, '刷新', () => void reload());
       muted(tabs, '本机 · ' + names[list.role as 'admin' | 'owner']);
+      if (tab === 'policy') {
+        const cap = transport.session?.maxBytes ?? 0;
+        const current = parsePolicy(list.policy, cap);
+        el(body, 'h3', '群组 ' + list.groupId + ' · 上传策略', 'font-size:17px;margin:23px 0 8px;');
+        const mode = ui.field(body, '新增存储型附件', 'select');
+        for (const [id, label] of Object.entries(policyModes)) el(mode, 'option', label).value = id;
+        mode.value = current.mode;
+        muted(
+          body,
+          '仅自动处理本机新加入本组的附件，等待 Zotero 同步题录。切换模式后，旧自动任务需手动确认，不会回扫历史文件。',
+        );
+        const line = ui.row(body);
+        const limit = ui.field(line, '单份上传上限（MiB）', 'number');
+        limit.min = '1';
+        limit.step = '1';
+        limit.max = String(Math.floor(cap / 1048576));
+        limit.value = String(current.maxBytes / 1048576);
+        const retry = ui.field(line, '自动上传失败后', 'select');
+        el(retry, 'option', '自动重试').value = 'yes';
+        el(retry, 'option', '等待手动重试').value = 'no';
+        retry.value = current.retry ? 'yes' : 'no';
+        muted(
+          body,
+          '服务上限 ' +
+            cap / 1048576 +
+            ' MiB。下载按需进行，不受上传上限调整影响。已发布的原件不自动覆盖或删除。服务器串行写入。',
+        );
+        const save = button(
+          body,
+          '保存群组设置',
+          async () => {
+            if (!ok() || busy) return;
+            const bytes = Number(limit.value) * 1048576;
+            if (!Number.isInteger(Number(limit.value)) || bytes < 1048576 || bytes > cap) {
+              ui.warn('请输入 1 至 ' + Math.floor(cap / 1048576) + ' 之间的整数。');
+              return;
+            }
+            const chosen = mode.value as keyof typeof policyModes;
+            const again = retry.value === 'yes';
+            if (
+              !h.Services.prompt.confirm(
+                win,
+                'PaperBridge · 应用到全组',
+                '群组 ' +
+                  list.groupId +
+                  ' · ' +
+                  policyModes[chosen] +
+                  ' · ' +
+                  limit.value +
+                  ' MiB · ' +
+                  (again ? '自动重试' : '手动重试') +
+                  '。已授权的可写设备将按此执行。确认保存？',
+              )
+            )
+              return;
+            if (!ok()) return;
+            busy = true;
+            save.disabled = true;
+            try {
+              const result = parsePolicy(
+                await transport.manage({
+                  action: 'policy',
+                  revision: current.revision,
+                  mode: chosen,
+                  retry: again,
+                  maxBytes: bytes,
+                }),
+                cap,
+              );
+              if (!ok()) return;
+              await transport.validateConnection(true);
+              if (transport.session?.membership?.policy?.revision !== result.revision)
+                throw new GateError('policy_changed');
+              refresh();
+              busy = false;
+              if (ok()) await reload();
+              if (ok() && tab === 'policy' && body.querySelector('select'))
+                el(
+                  body,
+                  'div',
+                  '已保存到服务器。其他设备下次检查策略时生效。',
+                  'margin:12px 0;color:#09624d;font-weight:600;',
+                );
+            } catch (e) {
+              if (ok()) error(e);
+            } finally {
+              busy = false;
+              save.disabled = false;
+            }
+          },
+          ui.primary + 'margin-top:18px;',
+        );
+        return;
+      }
       const items = all.filter((d: any) => d.status === tab);
       if (!items.length)
         el(

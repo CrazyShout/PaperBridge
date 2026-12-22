@@ -6,6 +6,7 @@ import {
   type Identity,
   type Manifest,
 } from '../../shared/model.ts';
+import { parsePolicy, type UploadPolicy } from './policy.ts';
 import type { Config, Host } from './host.ts';
 
 export type PublicationPage = { cursor: string; more: boolean; entries: Manifest[] };
@@ -15,6 +16,7 @@ export type Membership = {
   deviceId: string;
   pending?: number;
   notice?: number;
+  policy?: UploadPolicy;
 };
 export type SessionInfo = {
   membership?: Membership;
@@ -28,7 +30,7 @@ export type SessionInfo = {
 };
 const serviceErrors = new Set([
   'verification_mismatch', 'verification_locked', 'already_reviewed', 'application_limit', 'membership_disabled',
-  'pdf_over_limit',
+  'pdf_over_limit', 'policy_changed', 'policy_size', 'invalid_policy',
   'authorization_backoff',
   'service_busy',
   'staging_full',
@@ -223,6 +225,7 @@ export class Transport {
               ))
           )
             throw new GateError('invalid_metadata');
+          if (member?.policy !== undefined) member.policy=parsePolicy(member.policy,s.maxBytes ?? this.config.maxBytes);
           this.session = {
             ...(member ? { membership: member } : {}),
             publicationIndex: s.publicationIndex === 1,
@@ -249,7 +252,7 @@ export class Transport {
     }
     return this.connection;
   }
-  async manage(body: Record<string, string>) {
+  async manage(body: Record<string, string | number | boolean>) {
     await this.validateConnection();
     const role = this.session?.membership?.role;
     if (!this.config.daily || (role !== 'owner' && role !== 'admin'))
@@ -370,12 +373,17 @@ export class Transport {
     m: Manifest,
     operationId: string,
     beforeSend?: () => void,
+    autoGeneration?: string,
   ): Promise<Manifest> {
     await this.validateConnection();
     if (this.session?.groups.find((g) => g.groupId === i.groupId)?.write === false)
       throw new GateError('permission_denied');
     if (this.session?.maxBytes && m.sizeBytes > this.session.maxBytes)
       throw new GateError(this.session.maxBytes === 104857600 ? 'pdf_over_limit' : 'invalid_size');
+    const policy=this.session?.membership?.policy;
+    if(autoGeneration!==undefined && (!policy || policy.generation!==autoGeneration || policy.mode==='manual' ||
+      (policy.mode==='pdf' && m.mimeType!=='application/pdf')))throw new GateError('policy_changed');
+    if(policy && m.sizeBytes>policy.maxBytes)throw new GateError('policy_size');
     const FileCtor = this.h.Zotero.getMainWindow().File;
     const file = await FileCtor.createFromFileName(path);
     beforeSend?.();
@@ -388,6 +396,7 @@ export class Transport {
           'Content-Type': m.mimeType,
           'X-Content-SHA256': m.sha256,
           'X-Operation-ID': operationId,
+          ...(autoGeneration ? { 'X-PaperBridge-Auto':autoGeneration } : {}),
           'X-Parent-Key': m.parentItemKey || '',
         },
       },
