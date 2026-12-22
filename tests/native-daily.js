@@ -1,6 +1,7 @@
 // Test only. Run against a disposable, signed-out native host with no real invite or network service.
 async function startup({ rootURI }) {
   await Zotero.initializationPromise;
+  await Zotero.uiReadyPromise;
   const profile = Zotero.Profile.dir,
     root = PathUtils.parent(profile);
   if (
@@ -54,8 +55,75 @@ async function startup({ rootURI }) {
       clearTimeout,
       rootURI,
     };
-    const first = await ZGCS.start(h);
+    const win = Zotero.getMainWindow();
+    const doc = win.document;
+    const find = (id) => doc.getElementById('paperbridge-' + id);
+    const server = {
+      kind: 'paperbridge-server-v2',
+      mode: 'baidu-openlist',
+      siteId: '11111111-2222-4333-8444-555555555555',
+      groupId: '999000001',
+      origin: 'https://join.example.org',
+      storageNamespace: 'test-namespace',
+      hostKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI' + 'A'.repeat(43),
+    };
+    const source = PathUtils.join(root, 'group.paperbridge');
+    await IOUtils.writeJSON(source, server);
+    class Picker {
+      init() {}
+      appendFilter() {}
+      async show() {
+        return 1;
+      }
+      get returnOK() {
+        return 1;
+      }
+      get file() {
+        return source;
+      }
+    }
+    const onboardingHost = {
+      ...h,
+      ChromeUtils: {
+        importESModule(path) {
+          if (path.endsWith('filePicker.mjs')) return { FilePicker: Picker };
+          return ChromeUtils.importESModule(path);
+        },
+      },
+      Services: {
+        appinfo: Services.appinfo,
+        prompt: {
+          alert(_win, _title, text) {
+            proofs.alert = text;
+          },
+        },
+      },
+    };
+    const waitUntil = async (ready) => {
+      for (let i = 0; i < 60 && !ready(); i++) await Zotero.Promise.delay(25);
+    };
+    const first = await ZGCS.start(onboardingHost);
     check(typeof first.connect === 'function' && storage.getEnabledForLibrary === helper, 'idle-no-hooks');
+    first.attachWindow(win);
+    const opening = first.connect(win);
+    await waitUntil(() => find('panel'));
+    const form = find('panel');
+    check(
+      form?.querySelectorAll('input').length === 2 && form.querySelector('select')?.options.length === 3,
+      'native-contact-and-roles',
+    );
+    check(
+      form.querySelector('select').value === 'member' && form.textContent.includes('OpenList'),
+      'member-default',
+    );
+    const bounds = form.querySelector('section').getBoundingClientRect();
+    check(bounds.width > 300 && bounds.height > 150, 'application-form-visible');
+    form.querySelector('button').click();
+    await opening;
+    check(
+      !find('panel') && !(await IOUtils.exists(PathUtils.join(profile, 'paperbridge', 'binding.json'))),
+      'cancel-no-binding',
+    );
     await first.stop();
     const cfg = {
       schemaVersion: 1,
@@ -95,6 +163,101 @@ async function startup({ rootURI }) {
     const host = { ...h, setTimeout: () => 0, clearTimeout: () => {} };
     const c = await ZGCS.start(host);
     try {
+      c.attachWindow(win);
+      check(find('manage')?.hidden === true, 'admin-hidden-until-verified');
+      check(find('export')?.hidden === true, 'profile-export-hidden');
+      const membership = {
+        groupId: '999000001',
+        deviceId: cfg.profileId,
+        role: 'owner',
+        pending: 1,
+        notice: 1,
+      };
+      c.transport.session = { membership, groups: [{ groupId: membership.groupId, write: true }] };
+      const pending = {
+        name: 'Test member',
+        email: 'member@example.org',
+        id: cfg.profileId,
+        userId: '900003',
+        status: 'pending',
+        requested: 'admin',
+        created: Date.now(),
+      };
+      let items = [pending];
+      const decisions = [];
+      const prompts = [];
+      host.Services = {
+        appinfo: Services.appinfo,
+        prompt: {
+          confirm(_win, _title, txt) {
+            prompts.push(txt);
+            return true;
+          },
+        },
+      };
+      c.transport.validateConnection = async () => {};
+      c.transport.manage = async (data) => {
+        if (data.action === 'list') return { role: 'owner', groupId: membership.groupId, items };
+        decisions.push(data);
+        items = data.action === 'approve' ? [{ ...pending, status: 'approved', role: data.role }] : [];
+        return { ok: true };
+      };
+      c.refreshStatus();
+      check(
+        !find('manage').hidden && find('manage').getAttribute('label').includes('1'),
+        'admin-pending-count',
+      );
+      check(!find('export').hidden, 'profile-export-owner-only');
+      find('manage').dispatchEvent(new win.Event('command'));
+      await waitUntil(() => find('panel')?.querySelector('select'));
+      check(
+        find('panel')?.textContent.includes('Test member') &&
+          find('panel').querySelector('select')?.value === 'admin',
+        'approval-panel',
+      );
+      check(
+        find('panel').textContent.includes('拒绝') && find('panel').textContent.includes('通过'),
+        'approval-actions',
+      );
+      const button = (label) =>
+        Array.from(find('panel').querySelectorAll('button')).find((b) => b.textContent.startsWith(label));
+      button('通过').click();
+      check(
+        !decisions.length && !prompts.length && find('panel').textContent.includes('10 位'),
+        'code-required',
+      );
+      find('panel').querySelector('select').value = 'reader';
+      find('panel').querySelector('input').value = 'abcde 12345';
+      button('通过').click();
+      await waitUntil(() => find('panel')?.textContent.includes('暂无待审批'));
+      check(
+        decisions.length === 1 &&
+          decisions[0].action === 'approve' &&
+          decisions[0].role === 'reader' &&
+          decisions[0].code === 'ABCDE12345' &&
+          prompts[0]?.includes('只读成员'),
+        'approval-downgrade-confirmed',
+      );
+      button('已授权').click();
+      await waitUntil(() => button('撤销权限'));
+      check(find('panel').textContent.includes('只读成员') && !button('通过'), 'approved-device-row');
+      button('撤销权限').click();
+      await waitUntil(() => find('panel')?.textContent.includes('暂无已批准'));
+      check(
+        decisions[1]?.action === 'revoke' && decisions[1].id === cfg.profileId && prompts.length === 2,
+        'revoke-confirmed',
+      );
+      items = [pending];
+      button('待审批').click();
+      await waitUntil(() => button('拒绝'));
+      button('拒绝').click();
+      await waitUntil(() => find('panel')?.textContent.includes('暂无待审批'));
+      check(decisions[2]?.action === 'reject' && prompts.length === 3, 'reject-confirmed');
+      host.Services = Services;
+      membership.role = 'member';
+      delete membership.pending;
+      c.refreshStatus();
+      check(find('manage').hidden && !find('panel'), 'admin-view-clears-after-role-change');
       check(storage.getEnabledForLibrary(a.libraryID) === false, 'chosen-group-only');
       check(storage.getEnabledForLibrary(b.libraryID) === true, 'other-group-unchanged');
       check(storage.getEnabledForLibrary(pp) === before, 'personal-unchanged');

@@ -1,3 +1,4 @@
+import { membershipSchema } from './membership.mjs';
 import { leaseSchema } from './sponsor.mjs';
 import { schema, deviceSession } from './invite.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -108,6 +109,7 @@ export class Store {
         COMMIT;`);
       leaseSchema(db);
       schema(db);
+      membershipSchema(db);
       return new Store(db, key, lock, lockPath);
     } catch (e) {
       key?.fill(0);

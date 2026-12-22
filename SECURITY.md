@@ -1,6 +1,10 @@
 # Security and private reports
 
-This development build is intended for private or explicitly configured closed-membership groups with a trusted host operator. The plugin uses privileged Zotero interfaces. Verify the package and exact runtime build. Back up the profile and use a private operating-system account. Version 0.12 supports the current Zotero profile. While active, it suspends native file transfers only in the one bound group. Unsupported file types in that group stay local. Disabling or uninstalling restores the original behavior, including any existing native upload settings.
+This development build is intended for private or explicitly configured closed-membership groups with a trusted host operator. The plugin uses privileged Zotero interfaces. Verify the package and exact runtime build. Back up the profile and use a private operating-system account. Versions 0.12 and 0.13 support the current Zotero profile. While active, it suspends native file transfers only in the one bound group. Unsupported file types in that group stay local. Disabling or uninstalling restores the original behavior, including any existing native upload settings.
+
+## Device approvals (0.13)
+
+Treat the group settings file as trusted routing information. Verify its source before submitting contact information. It contains a public host key and address, no grant. Never publish real settings. The local role receipt is informational. Only server-side grants enable actions. A declared email, name or numeric member ID is insufficient proof of identity. Verify the applicant through a known channel, including their actual Zotero ID and the code displayed on the requesting device. The service checks the roster and permissions using the sponsor credential. Keep operator access, profiles and backups private. Revocation stops future access and cannot erase downloaded copies. See the [operator runbook](docs/operations.md).
 
 ## Single-device invitations
 

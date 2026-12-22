@@ -9,7 +9,15 @@ import {
 import type { Config, Host } from './host.ts';
 
 export type PublicationPage = { cursor: string; more: boolean; entries: Manifest[] };
+export type Membership = {
+  role: 'reader' | 'member' | 'admin' | 'owner';
+  groupId: string;
+  deviceId: string;
+  pending?: number;
+  notice?: number;
+};
 export type SessionInfo = {
+  membership?: Membership;
   publicationIndex?: boolean;
   attachmentFormats?: string[];
   boundReads?: boolean;
@@ -19,6 +27,7 @@ export type SessionInfo = {
   groups: { groupId: string; write: boolean }[];
 };
 const serviceErrors = new Set([
+  'verification_mismatch', 'verification_locked', 'already_reviewed', 'application_limit', 'membership_disabled',
   'pdf_over_limit',
   'authorization_backoff',
   'service_busy',
@@ -40,6 +49,7 @@ export class Transport {
   private closed = false;
   private connection?: Promise<void>;
   private verifiedUntil = 0;
+  onMembership?: (m: Membership | undefined, canWrite: boolean) => void;
   session?: SessionInfo;
   lastServerTiming?: string;
   lastCache?: 'hit' | 'miss' | 'bypass' | 'shared';
@@ -121,7 +131,10 @@ export class Transport {
       }
       if (!response.ok) {
         this.verifiedUntil = 0;
-        if (response.status === 401 || response.status === 403) this.session = undefined;
+        if (response.status === 401 || response.status === 403) {
+          this.session = undefined;
+          this.onMembership?.(undefined, false);
+        }
         const retry = Number(response.headers.get('Retry-After')) * 1000;
         let code =
           (
@@ -135,7 +148,7 @@ export class Transport {
               507: 'staging_full',
             } as Record<number, string>
           )[response.status] || 'transport_failed';
-        if (![401, 404].includes(response.status)) {
+        if (![401, 404].includes(response.status) || url.endsWith('/v1/manage')) {
           try {
             const detail = await this.json(response);
             if (serviceErrors.has(detail?.error)) code = detail.error;
@@ -194,15 +207,40 @@ export class Transport {
             throw new GateError('permission_denied');
           if (s.expiresAt !== undefined && (!Number.isSafeInteger(s.expiresAt) || s.expiresAt <= Date.now()))
             throw new GateError('needs_auth');
+          const member = s.membership;
+          if (
+            member !== undefined &&
+            (!member ||
+              !['reader', 'member', 'admin', 'owner'].includes(member.role) ||
+              s.groups.length !== 1 ||
+              member.groupId !== s.groups[0].groupId ||
+              typeof member.deviceId !== 'string' ||
+              !/^[a-f0-9-]{36}$/.test(member.deviceId) ||
+              (this.config.inviteId && this.config.inviteId !== member.deviceId) ||
+              (member.role === 'reader' && s.groups[0].write) ||
+              [member.notice, member.pending].some(
+                (n) => n !== undefined && (!Number.isSafeInteger(n) || n < 0),
+              ))
+          )
+            throw new GateError('invalid_metadata');
           this.session = {
+            ...(member ? { membership: member } : {}),
             publicationIndex: s.publicationIndex === 1,
-            attachmentFormats: Array.isArray(s.attachmentFormats) ? s.attachmentFormats.filter(supportedType) : ['application/pdf'],
+            attachmentFormats: Array.isArray(s.attachmentFormats)
+              ? s.attachmentFormats.filter(supportedType)
+              : ['application/pdf'],
             boundReads: s.boundReads === 1,
             expiresAt: s.expiresAt,
             previousTokenSha256: s.previousTokenSha256,
             maxBytes: s.maxBytes,
             groups: s.groups.map((g: any) => ({ groupId: g.groupId, write: g.write })),
           };
+          if (
+            this.config.daily &&
+            !this.closed &&
+            String(this.h.Zotero.Users.getCurrentUserID() || '') === this.config.expectedUserId
+          )
+            this.onMembership?.(this.session.membership, this.session.groups[0].write);
           this.verifiedUntil = Math.min(Date.now() + 60000, s.expiresAt ?? Infinity);
         },
       ).finally(() => {
@@ -211,7 +249,18 @@ export class Transport {
     }
     return this.connection;
   }
-  private async json(response: Response) {
+  async manage(body: Record<string, string>) {
+    await this.validateConnection();
+    const role = this.session?.membership?.role;
+    if (!this.config.daily || (role !== 'owner' && role !== 'admin'))
+      throw new GateError('permission_denied');
+    return this.request(
+      this.config.endpoint!.replace(/\/$/, '') + '/v1/manage',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+      (response) => this.json(response, 262144),
+    );
+  }
+  private async json(response: Response, limit = 16384) {
     const reader = response.body?.getReader();
     if (!reader) throw new GateError('invalid_manifest');
     const decoder = new TextDecoder();
@@ -222,7 +271,7 @@ export class Transport {
         const { value, done } = await reader.read();
         if (done) break;
         total += value.length;
-        if (total > 16384) throw new GateError('invalid_manifest');
+        if (total > limit) throw new GateError('invalid_manifest');
         text += decoder.decode(value, { stream: true });
       }
       text += decoder.decode();
@@ -247,38 +296,42 @@ export class Transport {
     if (!this.session?.publicationIndex) return;
     const url =
       this.config.endpoint!.replace(/\/$/, '') + '/v1/groups/' + groupId + '/changes?since=' + since;
-    return this.request(url, this.config.daily ? { headers: { 'X-PaperBridge-Formats': '2' } } : {}, async (response) => {
-      const page = await this.json(response);
-      const ns = this.config.storageNamespace;
-      if (
-        page?.schemaVersion !== 1 ||
-        page.groupId !== groupId ||
-        page.storageNamespace !== ns ||
-        typeof page.cursor !== 'string' ||
-        !cursor.test(page.cursor) ||
-        !Number.isSafeInteger(Number(page.cursor.split('.')[1])) ||
-        typeof page.more !== 'boolean' ||
-        !Array.isArray(page.entries) ||
-        page.entries.length > 24
-      )
-        throw new GateError('invalid_manifest');
-      const [tag, pos] = page.cursor.split('.');
-      const last = since.startsWith(tag + '.') ? Number(since.split('.')[1]) : 0;
-      if (Number(pos) < last || ((page.more || page.entries.length) && Number(pos) === last))
-        throw new GateError('invalid_manifest');
-      const seen = new Set<string>();
-      const entries = page.entries.map((m: Manifest) => {
-        if (!m || seen.has(m.attachmentKey)) throw new GateError('invalid_manifest');
-        const checked = validateManifest(
-          m,
-          { storageNamespace: ns, groupId, attachmentKey: m.attachmentKey },
-          this.config.maxBytes,
-        );
-        seen.add(checked.attachmentKey);
-        return checked;
-      });
-      return { cursor: page.cursor, more: page.more, entries };
-    });
+    return this.request(
+      url,
+      this.config.daily ? { headers: { 'X-PaperBridge-Formats': '2' } } : {},
+      async (response) => {
+        const page = await this.json(response);
+        const ns = this.config.storageNamespace;
+        if (
+          page?.schemaVersion !== 1 ||
+          page.groupId !== groupId ||
+          page.storageNamespace !== ns ||
+          typeof page.cursor !== 'string' ||
+          !cursor.test(page.cursor) ||
+          !Number.isSafeInteger(Number(page.cursor.split('.')[1])) ||
+          typeof page.more !== 'boolean' ||
+          !Array.isArray(page.entries) ||
+          page.entries.length > 24
+        )
+          throw new GateError('invalid_manifest');
+        const [tag, pos] = page.cursor.split('.');
+        const last = since.startsWith(tag + '.') ? Number(since.split('.')[1]) : 0;
+        if (Number(pos) < last || ((page.more || page.entries.length) && Number(pos) === last))
+          throw new GateError('invalid_manifest');
+        const seen = new Set<string>();
+        const entries = page.entries.map((m: Manifest) => {
+          if (!m || seen.has(m.attachmentKey)) throw new GateError('invalid_manifest');
+          const checked = validateManifest(
+            m,
+            { storageNamespace: ns, groupId, attachmentKey: m.attachmentKey },
+            this.config.maxBytes,
+          );
+          seen.add(checked.attachmentKey);
+          return checked;
+        });
+        return { cursor: page.cursor, more: page.more, entries };
+      },
+    );
   }
   async manifest(i: Identity): Promise<Manifest> {
     await this.validateConnection();
@@ -288,7 +341,13 @@ export class Transport {
   }
   async metadata(
     i: Identity,
-  ): Promise<{ key: string; version: number; parentItemKey: string | null; hasOfficialFile: boolean; mimeType?: string }> {
+  ): Promise<{
+    key: string;
+    version: number;
+    parentItemKey: string | null;
+    hasOfficialFile: boolean;
+    mimeType?: string;
+  }> {
     await this.validateConnection();
     return this.request(this.base(i) + '/metadata', {}, async (response) => {
       const value = await this.json(response);
@@ -353,7 +412,8 @@ export class Transport {
         throw new GateError('account_changed');
       }
       const cache = r.headers.get('X-PaperBridge-Cache');
-      if (cache === 'hit' || cache === 'miss' || cache === 'bypass' || cache === 'shared') this.lastCache = cache;
+      if (cache === 'hit' || cache === 'miss' || cache === 'bypass' || cache === 'shared')
+        this.lastCache = cache;
       const timing = r.headers.get('Server-Timing');
       if (timing && /^admit;dur=\d{1,8}, storage;dur=\d{1,8}, recheck;dur=\d{1,8}$/.test(timing))
         this.lastServerTiming = timing;

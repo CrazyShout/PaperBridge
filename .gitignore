@@ -44,6 +44,8 @@ scripts/*
 !docs/architecture.md
 !docs/supported-builds.md
 !docs/validation.md
+!docs/membership.zh-CN.md
+
 !docs/README.zh-CN.md
 **/group-cloud-sync.json*
 **/session*.json

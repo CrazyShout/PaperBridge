@@ -2,6 +2,74 @@
 
 This runbook assumes a trusted operator and the private directory from [service setup](../service/README.md). All paths passed to the CLI must be absolute. The host must have one current OpenList credential owner and one writer for each namespace. Use a dedicated test group until the release has passed a fresh authenticated exercise.
 
+## Optional device approvals on Baidu / OpenList (0.13)
+
+Use an isolated test instance first. Existing 0.12 deployments work without a `membership` block. Back up the private configuration, database, key material and service code. Record current grant and manifest counts. Keep the same namespace, storage mount, private listener and restricted SSH account. Do not restore an old database over newer uploads. The restore command invalidates grants, applications and sponsor leases.
+
+1. Use a dedicated administrator enrollment and enable the existing `autoRenewSponsor`, `memberUser` and `memberPort` settings. Activate **one** write-enabled device for that same administrator using a private invitation. Verify its device public key against the enrolled key. The invitation ID of this active device becomes `adminDevice`. The other devices belonging to the account will not receive owner privileges.
+2. Add the following field to the private service configuration. Replace every placeholder. Generate a fresh UUID for the site and keep it stable. Use the numeric group ID as a string. Set `host` to a public IPv4 address and `origin` to a canonical HTTPS origin with a trusted certificate covering its DNS name or the same IP. Verify the Ed25519 SSH public key independently. Never include the private key. Set the file limit at or below 100 MiB.
+
+```json
+{
+  "membership": {
+    "siteId": "SITE_UUID",
+    "groupId": "GROUP_ID",
+    "adminDevice": "ACTIVATED_ADMIN_INVITATION_UUID",
+    "origin": "https://join.example.org",
+    "host": "PUBLIC_IPV4",
+    "sshPort": 22,
+    "hostKey": "ssh-ed25519 SERVER_PUBLIC_KEY"
+  }
+}
+```
+
+3. Validate configuration by exporting to a **new** file in a private directory using `node service/cli.mjs profile /absolute/private/config.json /absolute/private/PaperBridge-Server.paperbridge`. This checks configuration syntax only. Start the upgraded service on loopback. Upgrade the owner's plugin and verify the live owner role. Check access to one known attachment. A device with owner privileges can also export the same seven public fields in Tools → PaperBridge → 导出通用服务器设置….
+4. Expose **only** two exact POST paths on an existing trusted TLS virtual host. The example uses the sample service port 28475. Replace it in the Host header and proxy destinations to match `port`. Keep management, enrollment, sessions, attachment content, OpenList and every other internal endpoint private. Disable request logging and caching on the approval paths, including upstream edge services. Reject browser origins. Preserve authorization, content type and body length. Limit request size and rate. Check the effective configuration and test it before reloading.
+
+```nginx
+# In http
+limit_req_zone $binary_remote_addr zone=paperbridge_join:1m rate=30r/m;
+
+# In the HTTPS server
+location = /paperbridge/v1/apply {
+    include /etc/nginx/snippets/paperbridge-join.conf;
+    proxy_pass http://127.0.0.1:28475/v1/apply;
+}
+location = /paperbridge/v1/receipt {
+    include /etc/nginx/snippets/paperbridge-join.conf;
+    proxy_pass http://127.0.0.1:28475/v1/receipt;
+}
+location ^~ /paperbridge/ { return 404; }
+```
+
+```nginx
+# /etc/nginx/snippets/paperbridge-join.conf
+if ($request_method != POST) { return 405; }
+if ($args != "") { return 400; }
+if ($http_origin != "") { return 403; }
+access_log off;
+client_max_body_size 4k;
+client_body_buffer_size 8k;
+limit_req zone=paperbridge_join burst=8 nodelay;
+limit_req_status 429;
+proxy_cache off;
+proxy_request_buffering on;
+proxy_pass_request_headers off;
+proxy_set_header X-PaperBridge-Source $remote_addr;
+proxy_set_header Host 127.0.0.1:28475;
+proxy_set_header Authorization $http_authorization;
+proxy_set_header Content-Type $http_content_type;
+proxy_set_header Origin $http_origin;
+```
+
+Always replace the source header at the trusted proxy. The service allows a burst of 30 requests per source and replenishes one slot every two seconds. Shared upstream addresses share that limit. It also caps total traffic and reserves one concurrent slot for management. On Nginx builds without the request limiter, omit the three directives beginning with `limit_req` and retain the source header and service limits.
+
+See the Nginx [proxy module](https://nginx.org/en/docs/http/ngx_http_proxy_module.html) and [request limits](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html) for directive scope and inheritance.
+
+5. Verify both public paths reject invalid requests and that management and session routes are unreachable from the public origin. Test apply, restart, withdrawal, rejection, approval with a downgraded role, read, write restrictions and revocation with a known member before sharing broadly. A receipt does not activate access until a device session over pinned SSH agrees. Explicitly withdraw superseded one-use invitations. Changing the server configuration alone does not invalidate them.
+6. Have applicants send their numeric Zotero ID and 10-character device code through an existing trusted channel. Verify the person and their ID against the group roster. The code binds the decision to a specific request. There is no independent OAuth or email proof. Only the configured owner can approve or revoke administrator devices. All reviewers need their current group write permissions. No self-review is permitted. The dashboard lists applications and grants created through this flow. Legacy devices still use the operator CLI.
+7. Pending requests expire after seven days. Encrypted contact fields are cleared at rejection, withdrawal, expiry or revocation. Old terminal records are pruned after 30 days on activity. Protect backups separately. The service caps pending requests and approved devices at 128 each per site and simultaneous pending requests per member at three. A full queue or a lost owner device needs operator attention. For owner recovery, withdraw the lost device, privately enroll and verify a replacement, and update the pinned device ID. For rollback, disable public routing first, withdraw newly issued grants if needed and preserve current attachment state before reverting code or configuration.
+
 ## Stable updates
 
 Use the [Zotero update manifest format](https://www.zotero.org/support/dev/zotero_7_for_developers#updaterdf_updatesjson) and [GitHub latest release asset link](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases). Keep the extension ID and the HTTPS feed URL stable. A fork needs its own ID, update source and release checks before distribution.

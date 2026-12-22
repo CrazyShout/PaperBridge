@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "PaperBridge",
-  "version": "0.12.1",
+  "version": "0.13.0",
   "description": "Import a group invitation in Zotero to share verified PDFs, snapshots and images. Other libraries keep their own sync settings.",
   "author": "PaperBridge contributors",
   "applications": {

@@ -6,21 +6,23 @@
 
 [中文指南](docs/README.zh-CN.md) · [English setup](docs/installation.md) · [Supported builds](docs/supported-builds.md) · [Service setup](service/README.md)
 
-## 组员安装 · 0.12.1
+**新增设备申请与审批。** 在启用审批的百度网盘 / OpenList 服务上，组员可共用一份服务器设置并在 Zotero 内申请设备授权。参见[组员与管理员指南](docs/membership.zh-CN.md)和[服务端配置](docs/operations.md)。
 
-[下载 0.12.1 安装包](https://github.com/CrazyShout/PaperBridge/releases/download/v0.12.1/PaperBridge-0.12.1.xpi) · [版本说明与校验值](https://github.com/CrazyShout/PaperBridge/releases/tag/v0.12.1)
+## 组员安装 · 0.13.0
 
-本版支持[已验证的 Zotero 10.0.11 构建](docs/supported-builds.md)。已在日常 Zotero 中激活 0.12.0 的成员，请先完成待办，再按第 2 步覆盖安装一次，跳过第 3 步。
+[下载 0.13.0 安装包](https://github.com/CrazyShout/PaperBridge/releases/download/v0.13.0/PaperBridge-0.13.0.xpi) · [版本说明与校验值](https://github.com/CrazyShout/PaperBridge/releases/tag/v0.13.0)
 
-1. 在日常 Zotero 登录并同步到目标群组出现。Mac 和 Windows 11 x64 使用同一个 `PaperBridge-0.12.1.xpi`，需要系统 OpenSSH 客户端。先核对管理员提供的版本与校验值。
+本版支持[已验证的 Zotero 10.0.11 构建](docs/supported-builds.md)。已在日常 Zotero 中激活 0.12.x 的成员，请先完成待办，更新后保留原有绑定，跳过第 3 步。
+
+1. 在日常 Zotero 登录并同步到目标群组出现。Mac 和 Windows 11 x64 使用同一个 `PaperBridge-0.13.0.xpi`，需要系统 OpenSSH 客户端。先核对管理员提供的版本与校验值。
 2. 打开「工具 → 插件」，点击齿轮 →「从文件安装插件…」，选择 XPI。关闭插件管理器。
-3. 从「工具 → PaperBridge → 导入群组邀请…」选取本人的 `.paperbridge`。核对账号和群组，再确认激活。每台电脑用一份，最长 24 小时内领取，激活后删除邀请。以后直接启动 Zotero。
+3. 从「工具 → PaperBridge → 导入服务器设置或邀请…」选择管理员提供的 `.paperbridge`。使用通用设置时，核对地址与群组，填写姓名、邮箱和申请身份，通过熟悉的私聊渠道把 Zotero 数字 ID 和设备核对码发给管理员。审批通过后插件自动核验回执。若收到的是旧版单人邀请，仅限本人设备使用。
 
 **自动更新**　从 0.12.1 起，Zotero 使用 GitHub 最新稳定版的更新清单，按你的插件更新偏好安装兼容版本。「工具 → PaperBridge → 检查更新与兼容性…」可以查看版本、自动更新状态与可用更新。详情见[升级说明](docs/README.zh-CN.md#升级与兼容性)。
 
 **阅读**　展开条目，双击附件。插件只管理指定群组里的附件。个人文库和其他群组保留原同步设置。
 
-**发布**　手动添加存储型附件，先同步题录，选中附件或带图片的笔记，点「发布所选附件…」。支持 PDF、单文件 HTML 快照和 PNG、JPEG、GIF、WebP 图片。指定群组的其他文件类型请保留原件，当前不会传输。请勿在群里分享邀请或本机配置。
+**发布**　手动添加存储型附件，先同步题录，选中附件或带图片的笔记，点「发布所选附件…」。支持 PDF、单文件 HTML 快照和 PNG、JPEG、GIF、WebP 图片。指定群组的其他文件类型请保留原件，当前不会传输。组内仅分享通用服务器设置，切勿分享个人邀请和本机配置。
 
 ## How it works
 
@@ -32,7 +34,7 @@ Each group runs its own service and storage. The XPI manages a pinned, restricte
 
 1. Read the [operator guide](service/README.md) and [trust model](SECURITY.md). Prepare an isolated OpenList mount and a private Zotero group.
 2. Copy the [service template](service/config.example.json) outside the checkout. Configure the group, namespace, mount, ports and restricted SSH account. Enroll the administrator and start the loopback service.
-3. Use the [invitation request template](service/request.example.json) privately for each device. Set your own host, SSH port, verified host key, recipient and permission. Deliver the generated invitation through a private channel.
+3. Start with the [invitation request template](service/request.example.json) for the owner device, then [configure approvals](docs/operations.md) or keep using private per-device invitations. Set your own host, SSH port, verified host key, recipient and permission. Deliver the generated invitation through a private channel.
 
 There is no hosted endpoint bundled with the project. A recipient can see the destination in their invitation. An unclaimed invitation grants device enrollment to its holder. The service and storage provider can read shared attachment content. Start with a small trusted group and keep independent backups. [Verification scope](docs/validation.md) · [Operations](docs/operations.md) · [Architecture](docs/architecture.md)
 

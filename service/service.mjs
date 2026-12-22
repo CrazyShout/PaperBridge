@@ -1,3 +1,4 @@
+import { membershipHandler, sessionMembership } from './membership.mjs';
 import { formats, leaf, validPrefix } from './formats.mjs';
 import http from 'node:http';
 import { scheduleSponsor } from './sponsor.mjs';
@@ -207,6 +208,7 @@ export async function startService(config, injected = {}) {
     await store.close();
     throw fail(400, 'streaming_backend_required');
   }
+  const membership = membershipHandler(store,config,authority);
   const spool = new Spool(config);
   const cache = new ReadCache(spool, config.readCacheBytes);
   let activations = 0,
@@ -310,6 +312,10 @@ export async function startService(config, injected = {}) {
         }
       }
       const token = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization || '')?.[1];
+      if (['/v1/apply','/v1/receipt','/v1/manage'].includes(req.url)) {
+        json(await membership(req,token));
+        return;
+      }
       const session = store.session(token);
       const subject = session.issuer ? { issuer: session.issuer, recipient: session.userId } : {};
       if (config.memberPort && req.headers.host === '127.0.0.1:' + config.memberPort && !session.issuer)
@@ -325,8 +331,12 @@ export async function startService(config, injected = {}) {
           if (verified.userId !== session.userId) throw fail(403, 'identity_changed');
           groups.push({ groupId: group, write: session.write && verified.write });
         }
-        store.session(token);
+        const live = store.session(token);
+        if (live.owner !== session.owner || live.userId !== session.userId || live.key !== session.key)
+          throw fail(401,'needs_auth');
+        const membershipInfo = sessionMembership(store,config,live);
         json({
+          ...(membershipInfo ? {membership: membershipInfo} : {}),
           schemaVersion: 1,
           userId: session.userId,
           storageNamespace: config.storageNamespace,

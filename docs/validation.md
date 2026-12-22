@@ -1,12 +1,14 @@
 # Verification scope
 
-Version 0.12 supports existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
+Versions 0.12 and 0.13 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
 
 ## Automated coverage
 
 The [test guide](../tests/README.md) describes the reproducible checks. They exercise permission changes, operator renewal, invitation replay, withdrawal, cache integrity, retry behavior, conflict handling, installation and packaging. The public build adds checks for deployment-specific storage and the forwarding username. Normal CI uses synthetic records, local HTTP listeners and simulated upstream services. No personal library or cloud credentials are required.
 
 ## Desktop and service trials
+
+The 0.13 plugin was exercised in temporary Zotero 10.0.11 profiles on macOS and Windows 11 x64. The native driver checks the form, role selection, confirmation prompts, approval downgrade, rejection, revocation, library isolation and sample files with simulated users and responses. The service tests use a real SQLite store and synthetic upstream data. A separate live owner check covered profile export, a self-test application, receipt retrieval, prevention of self-review and withdrawal. This does not establish that a second real member completed enrollment.
 
 The 0.12 in-place integration was exercised on macOS and Windows 11 x64 with Zotero 10.0.11. The [native daily driver](../scripts/native_daily.py) uses the compiled plugin in a signed-out fixture with two synthetic groups and a personal library. It covers device key generation, group routing, preserving an existing wrapper, and PDF, HTML and PNG handling. Live invitation redemption, service authorization, index refresh and on-demand retrieval of two missing PDFs were also observed on a daily macOS profile. Windows checks for this version used synthetic identities only.
 
@@ -16,7 +18,7 @@ A separate capacity exercise used eight simulated members and a disposable OpenL
 
 ## Limits
 
-- The public installers require an invitation issued with the configured SSH account. Ask your operator for a fresh file if an older invitation fails validation. An existing installation can continue using its launcher.
+- Legacy isolated installers require an invitation issued with the configured SSH account. Ask your operator for a fresh file if an older invitation fails validation. An existing installation can continue using its launcher.
 - Dedicated device enrollment relies on private delivery of a bearer invitation. It does not provide independent OAuth proof of the recipient. See [security](../SECURITY.md).
 - Desktop integration does not cover mobile, unsupported builds, linked files or an entire personal library. Test on a small group and keep independent backups.
 - Direct OneDrive and WebDAV modes are separate experiments with narrower verification. This release focuses on the managed service flow.

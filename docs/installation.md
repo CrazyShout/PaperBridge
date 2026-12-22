@@ -1,10 +1,10 @@
 # Install in an existing Zotero library
 
-Use a [supported desktop build](supported-builds.md) on macOS or Windows 11 x64. Windows requires the OpenSSH Client optional feature. Install only a verified XPI from a trusted administrator. Members need their usual Zotero login and a private one-use invitation for each computer. The [operator](../service/README.md) runs the compatible service.
+Use a [supported desktop build](supported-builds.md) on macOS or Windows 11 x64. Windows requires the OpenSSH Client optional feature. Install the same verified XPI on either platform. For [device approvals](membership.zh-CN.md), ask the [operator](operations.md) for the shared server profile. Legacy deployments can use private invitations.
 
 1. Join the group. Sign in to the usual Zotero profile and sync data until the group appears. Wait for the current sync to finish.
-2. Open Tools → Plugins → gear → Install Plugin From File… and choose the unextracted [PaperBridge 0.12.1 XPI](https://github.com/CrazyShout/PaperBridge/releases/download/v0.12.1/PaperBridge-0.12.1.xpi). Both platforms use the same XPI.
-3. In the library window open Tools → PaperBridge → 导入群组邀请… and choose the private `.paperbridge` file. Confirm the recipient ID, group, access and trusted sender. Invitations expire within 24 hours and are bound to one device after redemption. Discard the file after activation.
+2. Open Tools → Plugins → gear → Install Plugin From File… and choose the unextracted [PaperBridge 0.13.0 XPI](https://github.com/CrazyShout/PaperBridge/releases/download/v0.13.0/PaperBridge-0.13.0.xpi). Both platforms use the same XPI.
+3. Choose Tools → PaperBridge → 导入服务器设置或邀请… and verify the group, sender and destination. With a shared profile, enter your name, contact email and requested role. Send your numeric Zotero ID and ten-character device code to the administrator through a known private channel. Check 申请进度 or let the plugin poll while open. Each device needs approval. A legacy single-device invitation instead activates on confirmation and should be discarded after use.
 4. Use 检查服务连接 to check service access. Start Zotero normally next time. Keep your existing global sync preferences. The plugin intercepts native file transfer for the invited group while active. Other groups and the personal library retain their previous behavior.
 5. Expand a paper and double-click its original attachment to fetch it. To share, add a stored attachment, finish Zotero data sync, select the attachment or a note with embedded images and choose 发布所选附件…. Verify the success message. For a revision, attach a new file.
 

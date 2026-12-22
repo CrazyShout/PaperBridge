@@ -4,8 +4,8 @@ import { Files } from './files.ts';
 import type { Config, Host, RelayConfig } from './host.ts';
 import { Transport } from './transport.ts';
 
-type Invitation = RelayConfig & {
-  kind: string;
+export type Invitation = RelayConfig & {
+  kind: 'paperbridge-invite-v1';
   inviteId: string;
   userId: string;
   groupId: string;
@@ -353,11 +353,47 @@ export class MemberLink {
   }
 }
 
+export type ServerProfile = {
+  kind: 'paperbridge-server-v2';
+  mode: 'baidu-openlist';
+  siteId: string;
+  origin: string;
+  groupId: string;
+  storageNamespace: string;
+  hostKey: string;
+};
+export function checkServerProfile(x: any): ServerProfile {
+  if (
+    !x ||
+    Object.keys(x).sort().join(',') !== 'groupId,hostKey,kind,mode,origin,siteId,storageNamespace' ||
+    !Object.values(x).every((v) => typeof v === 'string' && !/[\r\n]/.test(v)) ||
+    x.kind !== 'paperbridge-server-v2' ||
+    x.mode !== 'baidu-openlist' ||
+    !uuid.test(x.siteId) ||
+    !/^[1-9][0-9]{0,14}$/.test(x.groupId) ||
+    !publicKey.test(x.hostKey) ||
+    !/^[a-zA-Z0-9_-]{8,64}$/.test(x.storageNamespace) ||
+    !/^https:\/\/[a-z0-9.-]+(?::[1-9]\d{0,4})?$/.test(x.origin)
+  )
+    throw new GateError('bad_server');
+  try {
+    const origin = new URL(x.origin);
+    const host = origin.hostname;
+    if (origin.origin !== x.origin || (!publicIPv4(host) && !/^(?:[a-z0-9-]+\.)+[a-z]{2,63}$/.test(host))
+        || host.endsWith('.localhost') || host.endsWith('.local')) throw Error();
+  } catch {
+    throw new GateError('bad_server');
+  }
+  return x;
+}
+export function parseProfile(x: any): ServerProfile | Invitation {
+  return x?.kind === 'paperbridge-server-v2' ? checkServerProfile(x) : checkInvitation(x);
+}
 export async function chooseInvite(h: Host, win: any) {
   const { FilePicker } = h.ChromeUtils.importESModule('chrome://zotero/content/modules/filePicker.mjs');
   const picker = new FilePicker();
-  picker.init(win, '选择管理员私发的 PaperBridge 邀请', picker.modeOpen);
-  picker.appendFilter('PaperBridge 邀请', '*.paperbridge');
+  picker.init(win, '选择 PaperBridge 服务器设置或个人邀请', picker.modeOpen);
+  picker.appendFilter('PaperBridge 设置与邀请', '*.paperbridge');
   if ((await picker.show()) !== picker.returnOK) return;
   const path = picker.file,
     io = h.IOUtils;
@@ -371,7 +407,7 @@ export async function chooseInvite(h: Host, win: any) {
   } catch {
     throw new GateError('bad_invitation');
   }
-  return checkInvitation(data);
+  return parseProfile(data);
 }
 
 export async function enrollDevice(h: Host, win: any, invite: Invitation, active: () => boolean) {

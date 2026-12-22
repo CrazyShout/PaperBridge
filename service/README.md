@@ -1,5 +1,9 @@
 # PaperBridge manifest service
 
+## Group-wide settings (0.13)
+
+Follow the [operator runbook](../docs/operations.md) to opt into device approvals on an existing sponsored deployment. Group members may share the exported server profile. Keep legacy invitations private. A public proxy may route only the exact apply and receipt endpoints. Management and file transfer stay on the restricted connection.
+
 ## Daily desktop clients (0.12)
 
 Use the [XPI installation guide](../docs/installation.md). The service accepts stored PDF and single-file HTML, PNG, JPEG, GIF and WebP attachments. Embedded images require a parent item. It verifies the current Zotero metadata, signature, size and digest, serves non-PDF content as a binary attachment, and uses `op.bin` alongside the legacy `op.pdf` layout. Daily clients send `X-PaperBridge-Formats: 2` when checking the index. PDF-only clients keep their original feed.
@@ -19,7 +23,7 @@ Each group operator provides their own infrastructure. The release has no defaul
 
 Keep the same mount and namespace after first publication. The mount is a single component of up to 63 letters, digits, hyphens or underscores, starting with a letter or digit. The SSH account must use 1–32 lowercase letters, digits, underscores or hyphens, beginning with a letter or underscore. The account cannot be root. To use service mode without invitations, omit both `memberPort` and `memberUser`.
 
-Only distribute a per-device invitation over a private channel. Its recipient can see the destination and the restricted account. The enrollment does not expose administrator credentials or the OpenList token. Do not upload completed examples, device files, invite files, logs or screenshots to GitHub.
+Distribute legacy per-device invitations only over a private channel. Its recipient can see the destination and the restricted account. The enrollment does not expose administrator credentials or the OpenList token. Do not upload completed examples, device files, invite files, logs or screenshots to GitHub.
 
 ## Prepare a test deployment
 

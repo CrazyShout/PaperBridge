@@ -1,8 +1,15 @@
+import { Application, validForm, storeReceipt, exportServer } from '../plugin/src/applications.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { checkInvitation, sshArgs, boundGroup, enrollDevice } from '../plugin/src/invitation.ts';
+import {
+  checkInvitation,
+  parseProfile,
+  sshArgs,
+  boundGroup,
+  enrollDevice,
+} from '../plugin/src/invitation.ts';
 import { validHeader } from '../plugin/src/files.ts';
 const data = {
   kind: 'paperbridge-invite-v1',
@@ -217,7 +224,17 @@ function activationFixture() {
       maxBytes: 104857600,
     });
   };
-  return { connect, respond, files, counts: () => [keygens, posts], win, h };
+  return {
+    connect,
+    respond,
+    files,
+    counts: () => [keygens, posts],
+    win,
+    h,
+    grant: () => {
+      granted = true;
+    },
+  };
 }
 for (const dropped of [true, false])
   test(
@@ -242,3 +259,391 @@ for (const dropped of [true, false])
       await assert.rejects(fixture.connect(), /already_configured/);
     },
   );
+
+const profile = {
+  kind: 'paperbridge-server-v2',
+  mode: 'baidu-openlist',
+  siteId: randomUUID(),
+  groupId: '123',
+  origin: 'https://join.example.org',
+  storageNamespace: data.storageNamespace,
+  hostKey: data.hostKey,
+};
+const person = { name: '测试用户', email: 'member@example.org', requested: 'member' as const };
+test('choose the correct profile parser and never accept role fields or credentials from a common file', () => {
+  assert.equal(parseProfile(profile), profile);
+  assert.equal(parseProfile({...profile,origin:'https://8.8.8.8'}).kind,'paperbridge-server-v2');
+  assert.equal(parseProfile(data), data);
+  for (const extra of [
+    { write: true },
+    { role: 'owner' },
+    { joinKey: 'fake' },
+    { sshUser: 'root' },
+    { mode: 'unknown' },
+    { userId: '42' },
+    { origin: 'http://join.example.org' },
+    { origin: 'https://user:pass@example.org' },
+    { origin: 'https://127.0.0.1' },
+    { origin: 'https://join.example.org/?q=1' },
+  ])
+    assert.throws(() => parseProfile({ ...profile, ...extra }));
+  for (const change of [
+    { email: 'x' },
+    { name: ' ' },
+    { name: 'a\nb' },
+    { name: 'a\u202E' },
+    { requested: 'owner' },
+  ])
+    assert.throws(() => validForm({ ...person, ...change } as any));
+});
+function applicationFixture(t: any) {
+  const f = activationFixture();
+  let active = true;
+  const saved = '/fixture/profile/paperbridge/request.json',
+    binding = '/fixture/profile/paperbridge/binding.json';
+  const status: any = { stage: 'pending', contact: null, requests: 0, receipt: '', corrupt: false };
+  t.mock.method(globalThis, 'fetch', async (url: string, opts: any) => {
+    const auth = opts.headers.Authorization.split(' ')[1];
+    if (url.startsWith(profile.origin + '/paperbridge/v1/')) {
+      assert.equal(opts.redirect, 'error');
+      assert.equal(opts.credentials, 'omit');
+      const input = JSON.parse(opts.body);
+      if (url.endsWith('/apply')) {
+        assert.equal(input.userId, '42');
+        assert(!opts.body.includes('PRIVATE KEY'));
+        assert(f.files.has(saved));
+        status.receipt = auth;
+        if (status.contact) assert.deepEqual(input, status.contact);
+        status.contact = input;
+        status.requests++;
+        if (status.drop) {
+          status.drop = false;
+          throw Error('lost response');
+        }
+      } else {
+        assert.equal(auth, status.receipt);
+        assert.deepEqual(Object.keys(input).sort(), ['action', 'groupId', 'requestId', 'siteId']);
+        if (input.action === 'cancel') status.stage = 'cancelled';
+      }
+      const entry = status.contact;
+      return Response.json({
+        kind: 'paperbridge-receipt-v2',
+        siteId: entry.siteId,
+        requestId: entry.requestId,
+        groupId: entry.groupId,
+        requested: entry.requested,
+        userId: status.corrupt ? '43' : '42',
+        status: status.stage,
+        role: status.role || 'member',
+        maxBytes: 104857600,
+        storageNamespace: data.storageNamespace,
+        relay: {
+          host: data.host,
+          hostKey: data.hostKey,
+          sshUser: data.sshUser,
+          sshPort: data.sshPort,
+          localPort: data.localPort,
+          remotePort: data.remotePort,
+        },
+      });
+    }
+    assert.equal(url, 'http://127.0.0.1:11222/v1/session');
+    assert.notEqual(auth, status.receipt);
+    assert.equal(createHash('sha256').update(auth).digest('hex'), status.contact.bearerHash);
+    return Response.json({
+      schemaVersion: 1,
+      storageNamespace: data.storageNamespace,
+      userId: '42',
+      groups: [{ groupId: '123', write: true }],
+      boundReads: 1,
+      publicationIndex: 1,
+      maxBytes: 104857600,
+      attachmentFormats: ['application/pdf', 'text/html', 'image/png'],
+      membership: { role: 'member', deviceId: status.contact.requestId, groupId: '123' },
+    });
+  });
+  const app = () => new Application(f.h, () => active);
+  return {
+    ...f,
+    app,
+    status,
+    saved,
+    binding,
+    stop: () => {
+      active = false;
+    },
+  };
+}
+test('approval survives restart and activates only after a matching SSH device session', async (t) => {
+  const f = applicationFixture(t),
+    a = f.app();
+  await a.submit(profile as any, person);
+  assert(!f.files.has(f.binding));
+  assert.equal(a.current?.status, 'pending');
+  assert.equal(a.current?.userId, '42');
+  assert(!f.files.get(f.saved)?.includes(person.email));
+  assert(!f.files.get(f.saved)?.includes(person.name));
+  assert.equal(
+    a.current?.code,
+    createHash('sha256')
+      .update(
+        ['siteId', 'groupId', 'userId', 'requestId', 'requested', 'device', 'bearerHash']
+          .map((k) => f.status.contact[k])
+          .join('\n'),
+      )
+      .digest('hex')
+      .slice(0, 10)
+      .toUpperCase(),
+  );
+  const b = f.app();
+  await b.restore();
+  assert.deepEqual(b.current, a.current);
+  f.status.stage = 'approved';
+  f.status.corrupt = true;
+  await assert.rejects(b.poll(), /invalid_receipt/);
+  assert(!f.files.has(f.binding));
+  f.status.corrupt = false;
+  f.status.role = 'admin';
+  await assert.rejects(b.poll(), /invalid_receipt/);
+  assert(!f.files.has(f.binding));
+  f.status.role = 'member';
+  await assert.rejects(b.poll(), /member_denied/);
+  assert(!f.files.has(f.binding));
+  f.grant();
+  const config = await b.poll();
+  assert.equal(b.grantedRole, 'member');
+  assert.equal(config?.autoUpload, false);
+  assert(f.files.has(f.binding));
+  assert(!f.files.has(f.saved));
+  assert.equal(f.counts()[0], 1);
+});
+test('dropped submit retries with the original device and avoids account switch', async (t) => {
+  const f = applicationFixture(t),
+    a = f.app();
+  f.status.drop = true;
+  await assert.rejects(a.submit(profile as any, person), /approval_offline/);
+  const b = f.app();
+  await b.restore();
+  await b.poll();
+  assert.equal(f.counts()[0], 1);
+  assert.equal(f.status.requests, 2);
+  f.h.Zotero.Users.getCurrentUserID = () => 99;
+  assert.equal(b.current, undefined);
+  await assert.rejects(b.poll(), /account_changed/);
+});
+for (const status of ['cancelled', 'rejected', 'expired'])
+  test(status + ' clears local contact data and permits a new application', async (t) => {
+    const f = applicationFixture(t),
+      a = f.app();
+    await a.submit(profile as any, person);
+    f.status.stage = status;
+    await a.poll(status === 'cancelled');
+    assert(!a.pending);
+    assert.equal(a.current?.status, status);
+    assert(!f.files.get(f.saved)?.includes(person.email));
+    assert(!f.files.has(f.binding));
+    const b = f.app();
+    await b.restore();
+    assert.equal(b.current?.status, status);
+    f.status.contact = null;
+    f.status.stage = 'pending';
+    await b.submit(profile as any, person);
+    assert(b.pending);
+  });
+
+test('real SQLite, service, Transport and device approval use the same protocol and enforce access', async (t) => {
+  const { Store } = await import('../service/store.mjs');
+  const { startService } = await import('../service/service.mjs');
+  const { serverProfile } = await import('../service/membership.mjs');
+  const { Transport } = await import('../plugin/src/transport.ts');
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { spawnSync } = await import('node:child_process');
+  const hash = (s: string | Buffer) => createHash('sha256').update(s).digest('hex');
+  const root = await mkdtemp(path.join(tmpdir(), 'pb-group-flow-'));
+  const adminToken = hash(randomUUID()),
+    adminDevice = randomUUID();
+  const cfg: any = {
+    storageNamespace: profile.storageNamespace,
+    openlistOrigin: 'http://127.0.0.1:5344',
+    memberPort: data.localPort,
+    groups: ['123'],
+    memberUser: data.sshUser,
+    stateDir: root,
+    port: 0,
+    autoRenewSponsor: '7',
+    maxBytes: 104857600,
+    membership: {
+      siteId: profile.siteId,
+      groupId: '123',
+      origin: profile.origin,
+      hostKey: profile.hostKey,
+      adminDevice,
+      host: '8.8.4.4',
+      sshPort: 22,
+    },
+  };
+  const s = await Store.open(cfg);
+  const original = s.addSession('only-local', ['123'], true, '7');
+  s.db
+    .prepare('INSERT INTO invitations VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+    .run(
+      adminDevice,
+      hash(randomUUID()),
+      s.renewalTarget(original.token).owner,
+      '123',
+      '7',
+      1,
+      0,
+      'disabled',
+      'admin-fixture',
+      hash(adminToken),
+      0,
+    );
+  await s.close();
+  const authority = {
+    async inspect(_k: string, _g: string, item: string, _w: boolean, _p: any, context: any) {
+      const userId = context.recipient ?? '7';
+      return {
+        userId,
+        write: true,
+        ...(item ? { metadata: { key: item, version: 1, parentItemKey: null, hasOfficialFile: false } } : {}),
+      };
+    },
+  };
+  const objects = new Map();
+  const backend = {
+    async ensure(key: string, bytes: Buffer) {
+      objects.set(key, bytes);
+    },
+    async read(key: string) {
+      return objects.get(key);
+    },
+  };
+  const run = await startService(cfg, { authority, backend });
+  t.after(async () => {
+    await run.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  cfg.port = run.port;
+  const configFile = path.join(root, 'fixture.json');
+  await writeFile(configFile, JSON.stringify(cfg), { mode: 0o600 });
+  const f = activationFixture(),
+    a = new Application(f.h, () => true);
+  const local = 'http://127.0.0.1:' + run.port + '/';
+  const fetchImpl = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url: string, opts: any) => {
+    assert(
+      url.startsWith(profile.origin + '/paperbridge/v1/') ||
+        url.startsWith('http://127.0.0.1:11222/v1/') ||
+        url.startsWith(local + 'v1/'),
+    );
+    return fetchImpl(local + 'v1/' + url.split('/v1/')[1], opts);
+  });
+  const admin = new Transport({ ...f.h, Zotero: { ...f.h.Zotero, Users: { getCurrentUserID: () => 7 } } }, {
+    daily: true,
+    sessionToken: adminToken,
+    groupIds: ['123'],
+    expectedUserId: '7',
+    storageNamespace: cfg.storageNamespace,
+    endpoint: local,
+    inviteId: adminDevice,
+    maxBytes: 104857600,
+  } as any);
+  await a.submit(serverProfile(cfg), person);
+  const code = a.current!.code;
+  const pending = JSON.parse(f.files.get('/fixture/profile/paperbridge/request.json')!);
+  const ssh = () =>
+    spawnSync(
+      'python3',
+      ['-I', '-B', 'scripts/member_keys.py', configFile, cfg.memberUser, pending.device.split(' ')[1]],
+      { encoding: 'utf8' },
+    ).stdout;
+  assert.equal(ssh(), '');
+  const shared = await admin.manage({ action: 'profile' });
+  assert.deepEqual(shared, profile);
+  const list = await admin.manage({ action: 'list' });
+  assert.equal(list.items.length, 1);
+  assert.equal(list.items[0].email, person.email);
+  const id = list.items[0].id;
+  await admin.manage({ action: 'approve', id, code, role: 'member' });
+  assert.match(ssh(), /permitopen=.*command="\/bin\/false"/);
+  f.grant();
+  const conf = await a.poll();
+  assert(conf);
+  const member = new Transport(f.h, conf);
+  await member.validateConnection();
+  assert.equal(member.session!.membership!.role, 'member');
+  await assert.rejects(member.manage({ action: 'list' }), /permission_denied/);
+  const bytes = Buffer.from('%PDF-1.7\nsynthetic group fixture\n%%EOF');
+  const fileUrl = local + 'v1/groups/123/items/TEST1234';
+  const headers = { Authorization: 'Bearer ' + conf.sessionToken };
+  const upload = await fetchImpl(fileUrl, {
+    method: 'PUT',
+    headers: {
+      ...headers,
+      'Content-Type': 'application/pdf',
+      'X-Content-SHA256': hash(bytes),
+      'X-Operation-ID': randomUUID(),
+    },
+    body: bytes,
+  });
+  assert.equal(upload.status, 200);
+  const read = await fetchImpl(fileUrl + '/content', { headers });
+  assert.deepEqual(Buffer.from(await read.arrayBuffer()), bytes);
+  await admin.manage({ action: 'revoke', id });
+  assert.equal(ssh(), '');
+  assert.equal((await fetchImpl(fileUrl + '/content', { headers })).status, 401);
+  assert.equal(objects.size, 1);
+  admin.close();
+  member.close();
+});
+
+test('identity receipt is local, informational and never an importable server credential', async () => {
+  const f = activationFixture();
+  const app = f.h;
+  const conf: any = {
+    profileId: randomUUID(),
+    groupIds: ['123'],
+    expectedUserId: '42',
+    storageNamespace:profile.storageNamespace,
+    maxBytes: 104857600,
+    sessionToken: 'a'.repeat(64),
+    relay: { hostKey: profile.hostKey },
+  };
+  const info = { role: 'owner', deviceId: randomUUID(), groupId: '123' } as const;
+  await storeReceipt(app, conf, info, true);
+  const receiptFile = [...f.files.keys()].find((p) => p.endsWith('/membership.paperbridge'))!;
+  const receipt = JSON.parse(f.files.get(receiptFile)!);
+  assert.equal(receipt.role, 'owner');
+  assert(!JSON.stringify(receipt).includes(conf.sessionToken));
+  assert.throws(() => parseProfile(receipt));
+  await storeReceipt(app, conf, undefined, false);
+  assert.equal(JSON.parse(f.files.get(receiptFile)!).role, 'unconfirmed');
+  const dest = '/fixture/export.paperbridge';
+  app.ChromeUtils.importESModule = () => ({
+    FilePicker: class {
+      init() {}
+      appendFilter() {}
+      async show() {
+        return 0;
+      }
+      returnOK = 0;
+      returnReplace = 2;
+      file = dest;
+    },
+  });
+  app.Services.prompt.alert = () => {};
+  const tr: any = { manage: async () => profile };
+  await exportServer(app, f.win, conf, tr, () => true);
+  assert.deepEqual(JSON.parse(f.files.get(dest)!), profile);
+  await assert.rejects(
+    exportServer(app, f.win, conf, tr, () => true),
+    /new_filename/,
+  );
+  tr.manage = async () => ({ ...profile, role: 'owner' });
+  await assert.rejects(
+    exportServer(app, f.win, conf, tr, () => true),
+    /bad_server/,
+  );
+});

@@ -1,3 +1,4 @@
+import { isIPv4 } from 'node:net';
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, open, readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -29,10 +30,45 @@ export function configCheck(c) {
     c.groups.some((g) => typeof g !== 'string' || !/^[1-9][0-9]{0,14}$/.test(g))
   )
     throw fail(400, 'invalid_configuration');
-  if (c.closedMembershipGroups !== undefined && (!Array.isArray(c.closedMembershipGroups) ||
-      c.closedMembershipGroups.some(id=>!c.groups.includes(id)) ||
-      new Set(c.closedMembershipGroups).size!==c.closedMembershipGroups.length))
-    throw fail(400,'invalid_closed_membership_groups');
+  if (
+    c.closedMembershipGroups !== undefined &&
+    (!Array.isArray(c.closedMembershipGroups) ||
+      c.closedMembershipGroups.some((id) => !c.groups.includes(id)) ||
+      new Set(c.closedMembershipGroups).size !== c.closedMembershipGroups.length)
+  )
+    throw fail(400, 'invalid_closed_membership_groups');
+  if (c.membership !== undefined) {
+    const m = c.membership;
+    if (
+      !m ||
+      Object.keys(m).sort().join(',') !== 'adminDevice,groupId,host,hostKey,origin,siteId,sshPort' ||
+      !c.memberPort ||
+      !c.memberUser ||
+      !c.autoRenewSponsor ||
+      !c.groups.includes(m.groupId) ||
+      !['adminDevice', 'groupId', 'host', 'hostKey', 'origin', 'siteId'].every(
+        (k) => typeof m[k] === 'string' && !/[\r\n]/.test(m[k]),
+      ) ||
+      !uuid.test(m.adminDevice) ||
+      !uuid.test(m.siteId) ||
+      !Number.isInteger(m.sshPort) ||
+      m.sshPort < 1 ||
+      m.sshPort > 65535 ||
+      !/^https:\/\/[a-z0-9.-]+(?::[1-9]\d{0,4})?$/.test(m.origin) ||
+      !/^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$/.test(m.hostKey) ||
+      !isIPv4(m.host) ||
+      (c.maxBytes ?? 67108864) > 104857600 ||
+      (c.port !== 0 && (!c.port || c.port < 1024))
+    )
+      throw fail(400, 'invalid_membership');
+    try {
+      const origin = new URL(m.origin);
+      if (origin.origin !== m.origin || (origin.hostname!==m.host && !/^(?:[a-z0-9-]+\.)+[a-z]{2,63}$/.test(origin.hostname))
+          || origin.hostname.endsWith('.localhost') || origin.hostname.endsWith('.local')) throw Error();
+    } catch {
+      throw fail(400, 'invalid_membership');
+    }
+  }
   mountName(c);
   if (c.memberUser !== undefined) checkMemberUser(c.memberUser);
   if (

@@ -1,5 +1,11 @@
 # PaperBridge changes
 
+## 0.13.0 · Device approvals
+
+- Import a shared Baidu / OpenList server profile, request a role and check or withdraw the application in Zotero. Preserve the one-device invitation path for existing users.
+- Verify pending requests and review, reject or revoke devices inside Zotero. Only a pinned owner device can manage administrators and export the group settings.
+- Bind approvals to individual device keys, verify a live session before attachment takeover, and show the granted role. The desktop and private service both require the upgrade for this workflow.
+
 ## 0.12.1 · Native updates and compatibility
 
 - Install the same XPI in a supported macOS or Windows Zotero 10.0.11 profile. This release includes the 0.12.0 daily-profile changes below.

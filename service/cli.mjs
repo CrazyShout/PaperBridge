@@ -5,11 +5,13 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { privateFile, configCheck, fail, checkPrivateDir, createPrivate } from './common.mjs';
 import { startService, enroll, renew } from './service.mjs';
+import { serverProfile } from './membership.mjs';
 import { issue, revoke } from './invite.mjs';
 import { Store } from './store.mjs';
 import { inspectState } from './status.mjs';
 import { backupState, restoreState } from './backup.mjs';
 const allowed = new Set([
+  'membership',
   'stateDir',
   'storageNamespace',
   'groups',
@@ -62,7 +64,7 @@ export async function main(args) {
   const writing = flag === '--write';
   const enrollmentArgs = args.slice(writing ? 3 : 2);
   const output = enrollmentArgs[1];
-  const count = { invite: 4, withdraw: 3, start: 2, status: 2, backup: 3, restore: 4, renew: 4, revoke: 3 };
+  const count = { profile: 3, invite: 4, withdraw: 3, start: 2, status: 2, backup: 3, restore: 4, renew: 4, revoke: 3 };
   const valid =
     command === 'enroll'
       ? enrollmentArgs.length === 0 ||
@@ -73,9 +75,15 @@ export async function main(args) {
   if (!file || !valid)
     throw fail(
       400,
-      'usage: node service/cli.mjs start|status|enroll|renew|revoke|invite|withdraw|backup|restore /absolute/private/config.json [options]',
+      'usage: node service/cli.mjs start|status|enroll|renew|revoke|invite|withdraw|profile|backup|restore /absolute/private/config.json [options]',
     );
   const config = await loadConfig(file);
+  if (command === 'profile') {
+    await checkPrivateDir(path.dirname(flag));
+    await createPrivate(flag, Buffer.from(JSON.stringify(serverProfile(config),null,2)+'\n'));
+    process.stdout.write('Server profile exported. No credentials included.\n');
+    return;
+  }
   if (command === 'invite' || command === 'withdraw') {
     const opts = JSON.parse((await privateFile(flag)).toString('utf8'));
     if (command === 'withdraw') {
