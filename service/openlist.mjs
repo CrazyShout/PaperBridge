@@ -1,9 +1,11 @@
+import { readSlice } from './slice.mjs';
 import { validPrefix } from './formats.mjs';
 import { request } from 'node:http';
 import { createReadStream } from 'node:fs';
 import { verifyStream } from './spool.mjs';
 import { mountName, loopback, safeFetch, fail, sha, uuid } from './common.mjs';
 export class OpenListBackend {
+  readSlice = readSlice;
   constructor(config, token, { fetch: fetcher = globalThis.fetch } = {}) {
     this.origin = loopback(config.openlistOrigin);
     this.namespace = config.storageNamespace;
@@ -30,7 +32,7 @@ export class OpenListBackend {
       !/^[1-9][0-9]{0,14}$/.test(parts[3]) ||
       !/^[A-Z0-9]{8}$/.test(parts[4]) ||
       !uuid.test(parts[5]) ||
-      !['op.pdf', 'op.bin'].includes(parts[6])
+      !['op.pdf', 'op.bin', 'pack.bin'].includes(parts[6])
     )
       throw fail(400, 'unsafe_cloud_path');
     return parts;
@@ -60,7 +62,7 @@ export class OpenListBackend {
       throw fail(503, 'cloud_invalid_response');
     }
   }
-  async listing(parent, context = {}) {
+  async listing(parent, context = {}, requireTotal = false) {
     const r = await this.api(
       'list',
       { path: parent, password: '', page: 1, per_page: 0, refresh: true },
@@ -70,7 +72,7 @@ export class OpenListBackend {
     if (r.code === 200 && r.data?.content === null && r.data.total === 0) return [];
     if (r.code !== 200 || !Array.isArray(r.data?.content)) throw fail(503, 'cloud_ambiguous');
     // Pagination must prove a complete directory; a partial list cannot establish absence.
-    if (r.data.total !== undefined && r.data.total !== r.data.content.length)
+    if ((requireTotal || r.data.total !== undefined) && r.data.total !== r.data.content.length)
       throw fail(503, 'cloud_ambiguous');
     return r.data.content;
   }
@@ -80,7 +82,7 @@ export class OpenListBackend {
     if (r.code === 200 && r.data && !r.data.is_dir) return r.data;
     const parent = object.slice(0, object.lastIndexOf('/')),
       entries = await this.listing(parent, context);
-    if (entries.some((x) => x.name === 'op.pdf' || x.name === 'op.bin')) throw fail(503, 'cloud_ambiguous');
+    if (entries.some((x) => x.name === 'op.pdf' || x.name === 'op.bin' || x.name === 'pack.bin')) throw fail(503, 'cloud_ambiguous');
     return null;
   }
   async signedProxy(object, context) {
@@ -167,11 +169,21 @@ export class OpenListBackend {
     await this.putBody(object, bytes, bytes.length, context);
   }
   // The service has already verified the private staged snapshot from disk.
-  async putSnapshot(object, file, expected, context = {}) {
+  async putSnapshot(object, file, expected, context = {}, firstAttempt = false) {
     this.validate(object);
     if (expected.sizeBytes > this.maxBytes) throw fail(413, 'invalid_size');
     await this.prepare(object, context);
-    if (await this.locate(object, context)) return;
+    // An immutable operation directory normally starts empty. A complete,
+    // refreshed empty listing proves absence without a failed GET followed
+    // by the same listing. Replays still look up the exact object first.
+    if (firstAttempt === true) {
+      const parent = object.slice(0, object.lastIndexOf('/'));
+      const entries = await this.listing(parent, context, true);
+      if (entries.length) {
+        if (await this.locate(object, context)) return;
+        throw fail(503, 'cloud_ambiguous');
+      }
+    } else if (await this.locate(object, context)) return;
     const source = createReadStream(file);
     try {
       await this.putBody(object, source, expected.sizeBytes, context);

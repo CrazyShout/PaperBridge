@@ -95,10 +95,10 @@ function layout(win: any, title: string, subtitle: string, size: number, onClose
     }
   });
   const done = button(top, '关闭', close, 'border:none;background:#fff;color:#51657c;padding:5px;');
-  el(panel, 'h2', title, 'font-size:23px;letter-spacing:-.4px;margin:10px 0 5px;color:#102e55;');
+  const heading = el(panel, 'h2', title, 'font-size:23px;letter-spacing:-.4px;margin:10px 0 5px;color:#102e55;');
   const muted = (p: any, t: string) =>
     el(p, 'div', t, 'font-size:13px;line-height:1.6;color:#536782;overflow-wrap:anywhere;');
-  muted(panel, subtitle);
+  if (subtitle) muted(panel, subtitle);
   const body = el(panel, 'div', '', 'margin:16px 0 0;display:block;');
   const message = el(
     panel,
@@ -108,7 +108,7 @@ function layout(win: any, title: string, subtitle: string, size: number, onClose
   );
   message.setAttribute('role', 'status');
   const warn = (s: string) => {
-    message.style.marginTop = s ? '12px' : '0';
+    message.style.marginTop = s && !panel.classList.contains('pb-admin') ? '12px' : '0';
     message.textContent = s;
   };
   const field = (parent: any, label: string, kind: string, max = 80) => {
@@ -140,7 +140,7 @@ function layout(win: any, title: string, subtitle: string, size: number, onClose
   };
   const primary = 'background:#174fae;color:white;border-color:#174fae;';
   done.focus();
-  return { el, row, body, field, button, choose, close, warn, muted, primary, shade };
+  return { el, row, body, field, button, choose, close, warn, muted, primary, shade, top, heading, panel, done, message };
 }
 
 export function requestForm(
@@ -253,14 +253,122 @@ export async function managePanel(
   live: () => boolean,
   refresh: () => void,
 ) {
-  const ui = layout(
-    win,
-    '成员管理',
-    '仅管理 PaperBridge 设备。姓名和邮箱由申请人填写，请通过已知联系方式核对本人、Zotero ID 和设备码。',
-    700,
-    () => {},
-  );
-  const { body, el, muted, button } = ui;
+  const ui = layout(win, '成员管理', '', 708, () => {});
+  const { body, el, button } = ui;
+  const { panel, heading, top } = ui;
+  panel.className = 'pb-admin';
+  panel.style.cssText = 'box-sizing:border-box;display:block;position:relative;overflow:auto;width:708px;max-width:94vw;max-height:90vh;container-type:inline-size;background:#fff;color:#121e33;box-shadow:0 24px 80px #03153138;border-radius:10px;user-select:text;line-height:1.5;';
+  // A namespaced style element is removed together with the dialog on shutdown.
+  const css = el(ui.shade, 'style');
+  css.textContent = `
+    #paperbridge-panel .pb-admin {--ink:#142037;--sub:#526175;--line:#dae1eb;--blue:#1456cd;--gutter:28px}
+    #paperbridge-panel .pb-admin * {box-sizing:border-box;min-width:0;font-family:inherit}
+    #paperbridge-panel .pb-admin :is(input,button,select) {
+      font:inherit;font-size:14px;line-height:20px;text-indent:0;letter-spacing:normal;
+      min-height:38px;height:38px;margin:0;border:1px solid #bec9d7;border-radius:5px;
+      text-transform:none;background:#fff;color:var(--ink);padding:0 11px;box-shadow:none
+    }
+    #paperbridge-panel .pb-admin :is(input,select) {display:block;width:100%;min-width:0;max-width:100%;user-select:text}
+    #paperbridge-panel .pb-admin select {appearance:none;padding-right:32px;text-overflow:ellipsis;
+      background-image:linear-gradient(45deg,transparent 50%,#536173 50%),linear-gradient(135deg,#536173 50%,transparent 50%);
+      background-position:calc(100% - 16px) 50%,calc(100% - 11px) 50%;background-size:5px 5px;background-repeat:no-repeat}
+    #paperbridge-panel .pb-admin button {appearance:none;display:inline-flex;align-items:center;justify-content:center;
+      font-weight:600;font-size:13px;white-space:nowrap;cursor:pointer;padding-inline:16px;user-select:none}
+    #paperbridge-panel .pb-admin button:hover {background-color:#f1f5fa}
+    #paperbridge-panel .pb-admin button:disabled {opacity:.5;cursor:wait}
+    #paperbridge-panel .pb-admin :is(button,input,select):focus-visible {outline:2px solid #3677ed;outline-offset:2px}
+    #paperbridge-panel .pb-admin .pb-primary {background:var(--blue);color:white;border-color:var(--blue)}
+    #paperbridge-panel .pb-admin .pb-primary:hover {background:#0c409f}
+    #paperbridge-panel .pb-admin .pb-danger {color:#a83131;border-color:transparent}
+    #paperbridge-panel .pb-admin .pb-danger:hover {background:#fff2ef}
+    #paperbridge-panel .pb-admin .pb-header {display:flex;align-items:center;gap:10px;padding:22px var(--gutter) 19px}
+    #paperbridge-panel .pb-admin .pb-brand {display:flex;align-items:center;gap:8px;font-weight:700;font-size:14px;letter-spacing:-.3px}
+    #paperbridge-panel .pb-admin .pb-heading {font-size:19px;line-height:26px;letter-spacing:0;margin:0;font-weight:680;color:var(--ink)}
+    #paperbridge-panel .pb-admin .pb-meta {display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 0 auto;font-size:12px;color:var(--sub)}
+    #paperbridge-panel .pb-admin .pb-id {font-variant-numeric:tabular-nums;letter-spacing:.3px}
+    #paperbridge-panel .pb-admin .pb-quiet {border:0;background:transparent;padding:0 6px;color:var(--sub);font-size:13px;height:32px;min-height:32px}
+    #paperbridge-panel .pb-admin .pb-close {width:30px;min-width:30px;color:var(--sub);font-size:22px;font-weight:400}
+    #paperbridge-panel .pb-admin .pb-nav {display:flex;align-items:center;padding:0 var(--gutter);gap:24px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+    #paperbridge-panel .pb-admin .pb-tab {color:var(--sub);gap:7px;border:0;border-bottom:2px solid transparent;border-radius:0;
+      height:46px;padding:0 0 2px;font-size:14px;background:none}
+    #paperbridge-panel .pb-admin .pb-tab[aria-pressed=true] {color:var(--blue);border-color:var(--blue)}
+    #paperbridge-panel .pb-admin .pb-count {font:600 12px/18px system-ui;min-width:18px;border-radius:4px;text-align:center;padding:0 5px;background:#edf1f6}
+    #paperbridge-panel .pb-admin [aria-pressed=true] .pb-count {background:#eaf1ff}
+    #paperbridge-panel .pb-admin .pb-nav .pb-quiet {margin-left:auto}
+    #paperbridge-panel .pb-admin .pb-content {padding:0 var(--gutter) 6px}
+    #paperbridge-panel .pb-admin .pb-hint {font-size:13px;line-height:1.6;color:var(--sub);overflow-wrap:anywhere}
+    #paperbridge-panel .pb-admin .pb-member {padding:21px 0}
+    #paperbridge-panel .pb-admin .pb-member+.pb-member {border-top:1px solid var(--line)}
+    #paperbridge-panel .pb-admin .pb-summary {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:14px}
+    #paperbridge-panel .pb-admin .pb-approved {grid-template-columns:minmax(0,1fr) auto auto}
+    #paperbridge-panel .pb-admin .pb-approved .pb-buttons button {padding-inline:6px;min-width:0}
+    #paperbridge-panel .pb-admin .pb-person {display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 12px}
+    #paperbridge-panel .pb-admin .pb-person strong {font-size:16px;font-weight:680;line-height:24px;overflow-wrap:anywhere}
+    #paperbridge-panel .pb-admin .pb-stamp {display:flex;gap:4px 17px;flex-wrap:wrap;margin-top:6px;font-size:12px;line-height:18px;color:var(--sub);font-variant-numeric:tabular-nums}
+    #paperbridge-panel .pb-admin .pb-role {font-size:13px;font-weight:600;color:#164aa0;white-space:nowrap}
+    #paperbridge-panel .pb-admin .pb-actions {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.38fr) auto;align-items:end;gap:14px;margin-top:16px}
+    #paperbridge-panel .pb-admin .pb-actions label,#paperbridge-panel .pb-admin .pb-options label {display:block;min-width:0;line-height:18px;font-size:13px;color:#33445c;font-weight:600;margin:0}
+    #paperbridge-panel .pb-admin label>span {display:block;margin:0 0 7px;line-height:18px}
+    #paperbridge-panel .pb-admin .pb-actions input {font-family:ui-monospace,monospace;letter-spacing:1px}
+    #paperbridge-panel .pb-admin .pb-buttons {display:flex;gap:6px;align-items:center;justify-content:flex-end}
+    #paperbridge-panel .pb-admin .pb-buttons button {min-width:72px}
+    #paperbridge-panel .pb-admin .pb-options {display:grid;grid-template-columns:1fr 1fr;gap:18px 16px;align-items:end;margin:24px 0 17px}
+    #paperbridge-panel .pb-admin .pb-options label:first-child {grid-column:1 / -1}
+    #paperbridge-panel .pb-admin .pb-footer {display:flex;gap:14px;justify-content:space-between;align-items:center;margin-top:22px;border-top:1px solid var(--line);padding:18px 0 13px}
+    #paperbridge-panel .pb-admin .pb-empty {display:grid;justify-items:center;text-align:center;gap:8px;padding:46px 0 52px}
+    #paperbridge-panel .pb-admin .pb-empty strong {font-size:17px;line-height:24px}
+    #paperbridge-panel .pb-admin .pb-warning:not(:empty) {position:sticky;bottom:0;background:#fff3eb;color:#923710;padding:12px var(--gutter);font-size:13px;line-height:20px}
+    @container (max-width: 570px) {
+      #paperbridge-panel .pb-admin .pb-header {flex-wrap:wrap;gap:5px 9px;padding:15px 16px 12px}
+      #paperbridge-panel .pb-admin .pb-meta {order:4;width:100%;margin:4px 0 0}
+      #paperbridge-panel .pb-admin .pb-close {margin-left:auto}
+      #paperbridge-panel .pb-admin .pb-nav {gap:0 14px;padding:0 16px}
+      #paperbridge-panel .pb-admin .pb-content {padding-inline:16px}
+      #paperbridge-panel .pb-admin .pb-actions {grid-template-columns:1fr 1.2fr;gap:12px}
+      #paperbridge-panel .pb-admin .pb-approved {grid-template-columns:minmax(0,1fr) auto}
+      #paperbridge-panel .pb-admin .pb-buttons {grid-column:1/-1}
+      #paperbridge-panel .pb-admin .pb-footer {flex-wrap:wrap}
+    }
+    @container (max-width: 410px) {
+      #paperbridge-panel .pb-admin .pb-options,#paperbridge-panel .pb-admin .pb-actions {grid-template-columns:minmax(0,1fr)}
+      #paperbridge-panel .pb-admin .pb-tab {font-size:13px;gap:4px}
+      #paperbridge-panel .pb-admin .pb-nav {gap:0 11px}
+      #paperbridge-panel .pb-admin .pb-summary {gap:8px;align-items:start}
+      #paperbridge-panel .pb-admin .pb-footer .pb-primary {width:100%}
+    }
+  `;
+  const decorate = (node: any, name: string) => {
+    node.style.cssText = '';
+    node.className = 'pb-' + name;
+    return node;
+  };
+  const block = (parent: any, name: string, text = '') => decorate(el(parent, 'div', text), name);
+  const action = (parent: any, title: string, fn: () => void, name: string) =>
+    decorate(button(parent, title, fn), name);
+  const field = (parent: any, label: string, tag: string, max?: number) => {
+    const input = ui.field(parent, label, tag, max);
+    for (const n of [input, input.parentNode, input.previousElementSibling]) n.style.cssText = '';
+    return input;
+  };
+  decorate(top, 'header');
+  const brand = decorate(top.firstElementChild, 'brand');
+  const icon = el(brand, 'img');
+  icon.src = h.rootURI + 'icon.png';
+  icon.width = icon.height = 23;
+  icon.alt = '';
+  brand.prepend(icon);
+  block(top, 'hint', '/').setAttribute('aria-hidden', 'true');
+  top.appendChild(decorate(heading, 'heading'));
+  const meta = block(top, 'meta');
+  const close = decorate(ui.done, 'quiet');
+  close.classList.add('pb-close');
+  close.setAttribute('aria-label','关闭');
+  close.title = '关闭';
+  close.textContent = '×';
+  top.appendChild(close);
+  decorate(ui.message, 'warning');
+  decorate(body, 'body');
+
   const ok = () => ui.shade.isConnected && live();
   let tab = 'pending',
     busy = false,
@@ -272,7 +380,7 @@ export async function managePanel(
     const current = ++version;
     ui.warn('');
     body.replaceChildren();
-    muted(body, '正在核对权限…');
+    block(block(body, 'empty'), 'hint', '正在核对权限…');
     try {
       const list = await transport.manage({ action: 'list' });
       if (!ok() || version !== current) return;
@@ -285,63 +393,46 @@ export async function managePanel(
         throw new GateError('invalid_metadata');
       const all = list.items;
       body.replaceChildren();
-      const tabs = ui.row(body);
-      for (const [id, label] of [
-        ['pending', '待审批'],
-        ['approved', '已授权'],
-      ]) {
-        const count = all.filter((d: any) => d.status === id).length;
-        button(
-          tabs,
-          label + '  ' + count,
-          () => {
-            tab = id;
-            void reload();
-          },
-          tab === id ? ui.primary : '',
-        );
-      }
-      if (list.policy)
-        button(
-          tabs,
-          '群组同步设置',
-          () => {
-            tab = 'policy';
-            void reload();
-          },
-          tab === 'policy' ? ui.primary : '',
-        );
-      button(tabs, '刷新', () => void reload());
-      muted(tabs, '本机 · ' + names[list.role as 'admin' | 'owner']);
+      meta.replaceChildren();
+      block(meta, 'id', '群组 ' + list.groupId);
+      block(meta, 'id', '本机 · ' + names[list.role as 'admin' | 'owner']);
+      const tabs = block(body, 'nav');
+      const addTab = (id: string, label: string, count?: number) => {
+        const control = action(tabs, label, () => {
+          tab = id;
+          void reload();
+        }, 'tab');
+        control.setAttribute('aria-pressed', String(tab === id));
+        if (count !== undefined) decorate(el(control, 'span', String(count)), 'count');
+      };
+      addTab('pending', '待审批', all.filter((d: any) => d.status === 'pending').length);
+      addTab('approved', '已授权', all.filter((d: any) => d.status === 'approved').length);
+      if (list.policy) addTab('policy', '群组同步设置');
+      action(tabs, '刷新', () => void reload(), 'quiet');
+      const content = block(body, 'content');
       if (tab === 'policy') {
         const cap = transport.session?.maxBytes ?? 0;
         const current = parsePolicy(list.policy, cap);
-        el(body, 'h3', '群组 ' + list.groupId + ' · 上传策略', 'font-size:17px;margin:23px 0 8px;');
-        const mode = ui.field(body, '新增存储型附件', 'select');
+        const options = block(content, 'options');
+        const mode = field(options, '新增附件的上传方式', 'select');
         for (const [id, label] of Object.entries(policyModes)) el(mode, 'option', label).value = id;
         mode.value = current.mode;
-        muted(
-          body,
-          '仅自动处理本机新加入本组的附件，等待 Zotero 同步题录。切换模式后，旧自动任务需手动确认，不会回扫历史文件。',
-        );
-        const line = ui.row(body);
-        const limit = ui.field(line, '单份上传上限（MiB）', 'number');
+        const limit = field(options, '单份上传上限（MiB）', 'number');
         limit.min = '1';
         limit.step = '1';
         limit.max = String(Math.floor(cap / 1048576));
         limit.value = String(current.maxBytes / 1048576);
-        const retry = ui.field(line, '自动上传失败后', 'select');
+        const retry = field(options, '自动上传失败后', 'select');
         el(retry, 'option', '自动重试').value = 'yes';
         el(retry, 'option', '等待手动重试').value = 'no';
         retry.value = current.retry ? 'yes' : 'no';
-        muted(
-          body,
-          '服务上限 ' +
-            cap / 1048576 +
-            ' MiB。下载按需进行，不受上传上限调整影响。已发布的原件不自动覆盖或删除。服务器串行写入。',
-        );
-        const save = button(
-          body,
+        block(content, 'hint', '自动上传只处理本机新增的群组附件。切换模式后，旧任务需手动确认。');
+        if (transport.session?.smallPacks)
+          block(content, 'hint', '小文件可自动合并上传，每包最多 8 份、合计 2 MiB。下载仍按单份进行。');
+        const footer = block(content, 'footer');
+        block(footer, 'hint', '服务上限 ' + cap / 1048576 + ' MiB · 设置对全组生效');
+        const save = action(
+          footer,
           '保存群组设置',
           async () => {
             if (!ok() || busy) return;
@@ -391,10 +482,10 @@ export async function managePanel(
               if (ok()) await reload();
               if (ok() && tab === 'policy' && body.querySelector('select'))
                 el(
-                  body,
+                  body.querySelector('.pb-content'),
                   'div',
                   '已保存到服务器。其他设备下次检查策略时生效。',
-                  'margin:12px 0;color:#09624d;font-weight:600;',
+                  'margin:4px 0 12px;color:#09624d;font-weight:600;',
                 );
             } catch (e) {
               if (ok()) error(e);
@@ -403,50 +494,56 @@ export async function managePanel(
               save.disabled = false;
             }
           },
-          ui.primary + 'margin-top:18px;',
+          'primary',
         );
         return;
       }
       const items = all.filter((d: any) => d.status === tab);
-      if (!items.length)
-        el(
-          body,
-          'div',
-          tab === 'pending' ? '暂无待审批申请' : '暂无已批准的成员设备',
-          'padding:42px 12px;text-align:center;color:#526b87;',
-        );
+      if (!items.length) {
+        const empty = block(content, 'empty');
+        decorate(el(empty, 'strong', tab === 'pending' ? '暂无待审批申请' : '暂无已批准的成员设备'), 'empty-title');
+        block(empty, 'hint', tab === 'pending'
+          ? '收到申请后，你可以在这里核对身份并审批。'
+          : '成员的申请通过后，已授权的设备会显示在这里。');
+      } else if (tab === 'pending') {
+        block(content, 'hint', '请通过已知联系方式核对本人和 Zotero ID，再输入对方私发的设备核对码。').style.marginTop = '18px';
+      }
       for (const d of items) {
         if (!roles.includes(d.requested) || !/^([a-f0-9-]{36})$/.test(d.id)) continue;
-        const card = el(body, 'div', '', 'border-top:1px solid #dee6f0;padding:15px 0;margin-top:13px;');
-        const head = ui.row(card);
-        el(head, 'strong', d.name, 'font-size:16px;overflow-wrap:anywhere;');
-        muted(head, d.email);
-        muted(
-          card,
-          'Zotero ID  ' +
-            d.userId +
-            '  ·  ' +
-            new Date(d.created).toLocaleString() +
-            '  ·  设备 ' +
-            d.id.slice(0, 8),
-        );
         const pending = d.status === 'pending';
         const role = (pending ? d.requested : d.role) as Role;
-        el(
-          card,
-          'span',
-          (pending ? '申请' : '已授予') + ' · ' + names[role],
-          'display:inline-block;margin:8px 0;color:#135d53;background:#e8f6ef;padding:3px 8px;border-radius:5px;',
-        );
+        if (!roles.includes(role)) continue;
+        const card = block(content, 'member');
+        const head = block(card, 'summary');
+        const identity = block(head, 'identity');
+        const person = block(identity, 'person');
+        el(person, 'strong', d.name);
+        block(person, 'hint', d.email);
+        const stamp = block(identity, 'stamp');
+        block(stamp, 'id', 'Zotero ID ' + d.userId);
+        block(stamp, 'id', '设备 ' + d.id.slice(0, 8));
+        block(stamp, 'id', new Date(d.created).toLocaleString('zh-CN', {
+          year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+        }));
+        block(head, 'role', (pending ? '申请' : '已授予') + ' · ' + names[role]);
         if (d.self || (d.ownerOnly && list.role !== 'owner')) {
-          muted(card, d.self ? '本人设备，不能自行审批或撤销。' : '需要主管理员处理。');
+          block(card, 'hint', d.self ? '本人设备，不能自行审批或撤销。' : '需要主管理员处理。').style.marginTop = '12px';
           continue;
         }
-        const actions = ui.row(card);
-        const select = pending
-          ? ui.choose(actions, '授予身份', roles.slice(0, roles.indexOf(role) + 1), role)
-          : null;
-        const code = pending ? ui.field(actions, '本人发来的核对码', 'text', 11) : null;
+        const fields = pending ? block(card, 'actions') : card;
+        const select = pending ? field(fields, '授予身份', 'select') : null;
+        if (pending) {
+          for (const id of roles.slice(0, roles.indexOf(role) + 1)) el(select, 'option', names[id]).value = id;
+          select.value = role;
+        }
+        const code = pending ? field(fields, '设备核对码', 'text', 11) : null;
+        if (code) {
+          code.placeholder = '10 位核对码';
+          code.spellcheck = false;
+          code.setAttribute('aria-label', d.name + ' 的设备核对码');
+        }
+        const actions = block(pending ? fields : head, 'buttons');
+        if (!pending) head.classList.add('pb-approved');
         async function decide(action: string) {
           if (!ok() || busy) return;
           const payload: Record<string, string> = { id: d.id, action };
@@ -487,13 +584,8 @@ export async function managePanel(
             busy = false;
           }
         }
-        if (pending) button(actions, '通过', () => void decide('approve'), ui.primary);
-        button(
-          actions,
-          pending ? '拒绝' : '撤销权限',
-          () => void decide(pending ? 'reject' : 'revoke'),
-          'color:#9d3524;',
-        );
+        action(actions, pending ? '拒绝' : '撤销权限', () => void decide(pending ? 'reject' : 'revoke'), 'danger');
+        if (pending) action(actions, '通过', () => void decide('approve'), 'primary');
       }
     } catch (e) {
       if (ok()) {

@@ -241,6 +241,42 @@ async function startup({ rootURI }) {
         find('panel').textContent.includes('拒绝') && find('panel').textContent.includes('通过'),
         'approval-actions',
       );
+      const inspectLayout = async (name) => {
+        const panel=find('panel').querySelector('section');
+        const measure=()=> {
+          const rect = n=>n.getBoundingClientRect();
+          const summary = [];
+          for (const w of [708,490,320]){
+            panel.style.maxWidth='none';
+            panel.style.width = w+'px';
+            const ctrl = [...panel.querySelectorAll('input,select,button')];
+            const rows=ctrl.map(n=>rect(n));
+            if (panel.scrollWidth>panel.clientWidth+1) throw Error('panel-overflow-'+name+'-'+w);
+            for(let j=0;j<rows.length;j++){
+              const a=rows[j];
+              if(!a.width||!a.height||a.left<rect(panel).left-1||a.right>rect(panel).right+1)
+                throw Error('bounds-'+name+'-'+w+'-'+j);
+              for(let i=0;i<j;i++){
+                const b=rows[i];
+                if(Math.min(a.right,b.right)-Math.max(a.left,b.left)>1&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1)
+                  throw Error('overlap-'+name+'-'+w);
+              }
+            }
+            const actions=panel.querySelector('.pb-actions');
+            if(actions && w===708){
+              const bottoms=Array.from(actions.querySelectorAll('input,select,button')).map(n=>rect(n).bottom);
+              if(Math.max(...bottoms)-Math.min(...bottoms)>1)throw Error('action-baseline');
+            }
+            summary.push([w,rows.length,Math.round(rect(panel).height)]);
+          }
+          panel.style.width='708px';panel.style.maxWidth='94vw';
+          return summary;
+        };
+        const results=measure();
+        check(results.length===3,'alignment-'+name);
+      };
+
+      await inspectLayout('pending');
       const button = (label) =>
         Array.from(find('panel').querySelectorAll('button')).find((b) => b.textContent.startsWith(label));
       button('通过').click();
@@ -263,6 +299,7 @@ async function startup({ rootURI }) {
       button('已授权').click();
       await waitUntil(() => button('撤销权限'));
       check(find('panel').textContent.includes('只读成员') && !button('通过'), 'approved-device-row');
+      await inspectLayout('approved');
       button('撤销权限').click();
       await waitUntil(() => find('panel')?.textContent.includes('暂无已批准'));
       check(
@@ -277,6 +314,7 @@ async function startup({ rootURI }) {
       check(decisions[2]?.action === 'reject' && prompts.length === 3, 'reject-confirmed');
       button('群组同步设置').click();
       await waitUntil(() => button('保存群组设置'));
+      await inspectLayout('policy');
       check(find('panel').querySelector('select').value === 'manual', 'manual-initial-policy');
       find('panel').querySelector('select').value = 'all';
       button('保存群组设置').click();

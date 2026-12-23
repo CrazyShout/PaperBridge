@@ -1600,3 +1600,89 @@ test('a failed download after automatic publication leaves a reloadable download
   assert.equal(f.sends(), 1);
   await f.c.stop();
 });
+
+async function packedDevice(count: number) {
+  const f = await newDevice();
+  const { c, z, item, file } = f;
+  const items = new Map();
+  c.transport.session.smallPacks = true;
+  z.Items.getByLibraryAndKeyAsync = async (_id: number, key: string) => items.get(key);
+  for (let i = 0; i < count; i++) {
+    item.key = 'FILE' + String(i).padStart(4, '0');
+    await f.add();
+    items.set(item.key, { ...item, id: i + 1, synced: true, version: 1, getFilePath: () => file });
+  }
+  const packs: string[][] = [];
+  c.transport.publishPack = async (entries, generation, before) => {
+    before();
+    assert.equal(generation, f.m.policy.generation);
+    packs.push(entries.map(e => e.operationId));
+    return entries.map(e => e.manifest);
+  };
+  return { ...f, items, packs };
+}
+
+test('small automatic uploads partition into multiple packs, one file uses legacy transport', async () => {
+  const f = await packedDevice(17);
+  f.c.transport.metadata = async i => ({ key: i.attachmentKey, version: 1, parentItemKey: null, hasOfficialFile: false });
+  await f.run();
+  assert.deepEqual(f.packs.map(g => g.length), [8, 8]);
+  assert.equal(f.sends(), 1);
+  assert.equal(Object.keys(f.c.state.manifests).length, 17);
+  await f.c.stop();
+});
+test('transport loss preserves all pack IDs, retries once and validates restart state', async () => {
+  const f = await packedDevice(3);
+  const send = f.c.transport.publishPack;
+  let saved;
+  f.c.transport.publishPack = async (entries) => {
+    saved = entries.map(e => e.operationId);
+    throw new GateError('transport_failed');
+  };
+  await f.run();
+  const {validateState} = await import('../plugin/src/state.ts');
+  const state = validateState(structuredClone(f.c.state), f.c.config, f.h.PathUtils);
+  for (const t of Object.values(state.tasks)) {
+    assert.equal(t.state, 'retry_wait');
+    assert.equal(t.pack, saved.join(','));
+    t.nextAttemptAt = 0;
+  }
+  f.c.state = state;
+  f.c.transport.publishPack = send;
+  await f.run();
+  assert.deepEqual(f.packs,[saved]);
+  assert.equal(f.sends(),0);
+  assert.ok(Object.values(state.tasks).every(t => t.state === 'ready' && !t.pack));
+  await f.c.stop();
+});
+test('disabled capability falls back per attachment', async () => {
+  const f = await packedDevice(3);
+  delete f.c.transport.session.smallPacks;
+  await f.run();
+  assert.equal(f.sends(),3);
+  assert.equal(f.packs.length,0);
+  await f.c.stop();
+});
+test('a stale pack policy stops all members without individual fallback', async () => {
+  const f = await packedDevice(3);
+  f.c.transport.publishPack = async () => { throw new GateError('policy_changed'); };
+  await f.run();
+  assert.ok(Object.values(f.c.state.tasks).every(t => t.state === 'blocked'));
+  assert.equal(f.sends(),0);
+  await f.c.stop();
+});
+
+test('staggered metadata waits coalesce after sync without shortening server backoff', async () => {
+  const f = await packedDevice(9);
+  const tasks = Object.values(f.c.state.tasks);
+  const later = Date.now() + 8000;
+  for (const t of tasks.slice(3)) t.nextAttemptAt = later;
+  tasks[8].state = 'retry_wait';
+  tasks[8].error = 'authorization_backoff';
+  await f.run();
+  assert.deepEqual(f.packs.map(g => g.length),[8]);
+  assert.equal(tasks[8].state,'retry_wait');
+  assert.equal(tasks[8].nextAttemptAt,later);
+  assert.equal(f.sends(),0);
+  await f.c.stop();
+});

@@ -6,6 +6,8 @@ export type Task = {
   state: TaskState;
   error?: string;
   snapshot?: string;
+  pack?: string;
+  singleOnly?: boolean;
   kind?: 'upload' | 'download';
   groupId?: string;
   attachmentKey?: string;
@@ -46,6 +48,8 @@ export function due(task: Task, userId: string, profileId: string, now = Date.no
 }
 export function ready(task: Task) {
   task.state = 'ready';
+  delete task.pack;
+  delete task.singleOnly;
   task.attempts = 0;
   delete task.error;
   delete task.nextAttemptAt;

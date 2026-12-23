@@ -18,7 +18,9 @@ export type Membership = {
   notice?: number;
   policy?: UploadPolicy;
 };
+export type PackUpload = { source: string; path: string; manifest: Manifest; version: number; operationId: string };
 export type SessionInfo = {
+  smallPacks?: boolean;
   membership?: Membership;
   publicationIndex?: boolean;
   attachmentFormats?: string[];
@@ -29,6 +31,7 @@ export type SessionInfo = {
   groups: { groupId: string; write: boolean }[];
 };
 const serviceErrors = new Set([
+  'invalid_pack', 'pack_split',
   'verification_mismatch', 'verification_locked', 'already_reviewed', 'application_limit', 'membership_disabled',
   'pdf_over_limit', 'policy_changed', 'policy_size', 'invalid_policy',
   'authorization_backoff',
@@ -96,6 +99,7 @@ export class Transport {
     url: string,
     options: RequestInit,
     consume: (response: Response) => Promise<T>,
+    beforeSend?: () => void,
   ): Promise<T> {
     if (this.closed) throw new GateError('plugin_stopped');
     if (
@@ -109,6 +113,7 @@ export class Transport {
       if (String(this.h.Zotero.Users.getCurrentUserID() || '') !== this.config.expectedUserId)
         throw new GateError('account_changed');
     }
+    beforeSend?.();
     const AC = this.h.Zotero.getMainWindow().AbortController;
     const abort = new AC();
     this.active.add(abort);
@@ -228,6 +233,7 @@ export class Transport {
           if (member?.policy !== undefined) member.policy=parsePolicy(member.policy,s.maxBytes ?? this.config.maxBytes);
           this.session = {
             ...(member ? { membership: member } : {}),
+            ...(member && s.smallPacks === 1 ? { smallPacks: true } : {}),
             publicationIndex: s.publicationIndex === 1,
             attachmentFormats: Array.isArray(s.attachmentFormats)
               ? s.attachmentFormats.filter(supportedType)
@@ -367,6 +373,52 @@ export class Transport {
       return value;
     });
   }
+  async publishPack(entries: PackUpload[], generation: string, before: () => void): Promise<Manifest[]> {
+    await this.validateConnection();
+    const member = this.session?.membership;
+    if (!this.config.daily || !this.session?.smallPacks || !member || !member.policy ||
+        member.role === 'reader' || !this.session.groups[0]?.write ||
+        generation !== member.policy.generation || member.policy.mode === 'manual')
+      throw new GateError('policy_changed');
+    if (entries.length < 2 || entries.length > 8) throw new GateError('invalid_size');
+    const win = this.h.Zotero.getMainWindow();
+    const parts: BlobPart[] = ['PBPACK1\n'];
+    const index = [];
+    let total = 8;
+    for (const { manifest: m, path, operationId, version } of entries) {
+      this.base(m);
+      validateManifest(m, m, this.config.maxBytes);
+      if (m.groupId !== member.groupId || (member.policy.mode === 'pdf' && m.mimeType !== 'application/pdf'))
+        throw new GateError('policy_changed');
+      if (m.sizeBytes > member.policy.maxBytes || m.sizeBytes > 1048576 ||
+          (total += m.sizeBytes) > Math.min(this.config.maxBytes, 2097160)) throw new GateError('invalid_size');
+      const f = await win.File.createFromFileName(path);
+      if (f.size !== m.sizeBytes) throw new GateError('source_changing');
+      parts.push(f);
+      index.push([m.attachmentKey, m.parentItemKey, m.mimeType, m.sizeBytes, m.sha256, operationId, version]);
+    }
+    const type = 'application/x-paperbridge-pack';
+    const body = new win.Blob(parts, { type });
+    if (body.size !== total) throw new GateError('invalid_size');
+    const url = this.config.endpoint!.replace(/\/$/, '') + '/v1/groups/' + member.groupId + '/packs';
+    before();
+    return this.request(url, {
+      method: 'PUT', body,
+      headers: { 'Content-Type': type, 'X-PaperBridge-Auto': generation, 'X-PaperBridge-Pack': JSON.stringify(index) },
+    }, async (res) => {
+      const rows = (await this.json(res))?.entries;
+      if (!Array.isArray(rows) || rows.length !== entries.length) throw new GateError('invalid_manifest');
+      return rows.map((value, idx) => {
+        const m = entries[idx].manifest;
+        const checked = validateManifest(value, m, this.config.maxBytes);
+        if (checked.sha256 !== m.sha256 || checked.sizeBytes !== m.sizeBytes ||
+            checked.parentItemKey !== m.parentItemKey || checked.mimeType !== m.mimeType)
+          throw new GateError('content_conflict');
+        return checked;
+      });
+    }, before);
+  }
+
   async publish(
     i: Identity,
     path: string,

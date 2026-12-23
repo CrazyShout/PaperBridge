@@ -1,3 +1,4 @@
+import { fetchEntry, parsePack, publishPack } from './pack.mjs';
 import { authorizePolicy } from './policy.mjs';
 import { membershipHandler, sessionMembership } from './membership.mjs';
 import { formats, leaf, validPrefix } from './formats.mjs';
@@ -219,6 +220,15 @@ export async function startService(config, injected = {}) {
   let serial = Promise.resolve(),
     closing;
   const pending = new Set();
+  const packCapable = config.lowMemory && config.membership && typeof backend.readSlice === 'function';
+  function enqueueWrite(req, perform) {
+    if (queuedWrites >= 8) throw Object.assign(fail(503, 'service_busy'), { retryAfter: 2 });
+    req.pause();
+    queuedWrites++;
+    const job = serial.catch(() => {}).then(perform).finally(() => { queuedWrites--; });
+    serial = job;
+    return job;
+  }
   // Only negotiated content requests can wait. Queued clients own no file,
   // upstream call, or byte reservation until handed the single reader slot.
   const readers = [];
@@ -346,9 +356,20 @@ export async function startService(config, injected = {}) {
           publicationIndex: 1,
           attachmentFormats: formats,
           boundReads: 1,
+          ...(packCapable && membershipInfo ? { smallPacks: 1 } : {}),
           previousTokenSha256: store.previousHash(session.owner),
           maxBytes: config.maxBytes ?? 67108864,
         });
+        return;
+      }
+      const packed = /^\/v1\/groups\/([1-9][0-9]{0,14})\/packs$/.exec(req.url);
+      if (packed) {
+        if (!packCapable || req.method !== 'PUT') throw fail(405, 'method_not_allowed');
+        const pack = parsePack(req, config, packed[1], session);
+        const result = await enqueueWrite(req, () => publishPack(req, pack, {
+          config, store, authority, backend, spool, cache, session, token,
+        }));
+        json(result);
         return;
       }
       const feed =
@@ -557,14 +578,15 @@ export async function startService(config, injected = {}) {
             throw fail(409, 'content_conflict');
           if (res.destroyed) return;
           checkSession(false);
-          if (config.lowMemory) {
+          if (config.lowMemory || entry.object.includes('#')) {
             if (entry.manifest.sizeBytes > (config.maxBytes ?? 67108864)) throw fail(413, 'invalid_size');
             const slot = await spool.openScratch(entry.manifest.sizeBytes);
             const file = slot.file;
             let retain = false;
             try {
               try {
-                await backend.readVerified(entry.object, entry.manifest, readContext, file);
+                const method = await fetchEntry(backend, entry, readContext, file);
+                if (method === 'stream' || method === 'range') res.setHeader('X-PaperBridge-Extent', method);
               } catch (e) {
                 if (e.status === 404) throw fail(503, 'object_missing');
                 throw e;
@@ -624,8 +646,6 @@ export async function startService(config, injected = {}) {
         return;
       }
       // Pause queued request bodies; one process serializes local staging + all publication decisions.
-      if (queuedWrites >= 8) throw Object.assign(fail(503, 'service_busy'), { retryAfter: 2 });
-      req.pause();
       const perform = async () => {
         if (req.destroyed && !req.complete) throw fail(422, 'incomplete_payload');
         await authorize(true, metadata.parent, { includeMetadata: true });
@@ -689,7 +709,8 @@ export async function startService(config, injected = {}) {
           checkSession(true);
           if (config.lowMemory) {
             store.state(metadata.op, 'orphan');
-            await backend.putSnapshot(op.object, staged.file, manifest, writeContext);
+            // A durable prior operation may have already reached storage.
+            await backend.putSnapshot(op.object, staged.file, manifest, writeContext, !prior);
           } else if (backend.putIfAbsent) {
             store.state(metadata.op, 'orphan');
             await backend.putIfAbsent(op.object, bytes, manifest, writeContext);
@@ -740,15 +761,7 @@ export async function startService(config, injected = {}) {
           await candidate?.close();
         }
       };
-      queuedWrites++;
-      const task = serial
-        .catch(() => {})
-        .then(perform)
-        .finally(() => {
-          queuedWrites--;
-        });
-      serial = task;
-      json(await task);
+      json(await enqueueWrite(req, perform));
     } catch (e) {
       req.resume();
       if (!res.headersSent) {
@@ -824,7 +837,7 @@ export async function startService(config, injected = {}) {
       let slot;
       try {
         slot = await spool.openScratch(entry.manifest.sizeBytes);
-        await backend.readVerified(entry.object, entry.manifest, {}, slot.file);
+        await fetchEntry(backend, entry, {}, slot.file);
         await cache.remember(entry, slot);
         slot = undefined;
         remaining -= entry.manifest.sizeBytes;

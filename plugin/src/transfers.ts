@@ -6,15 +6,23 @@ export class Transfers {
   private byKey = new Map<string, Promise<void>>();
 
   run<T>(lane: 'read' | 'write', key: string, fn: () => Promise<T>): Promise<T> {
-    const result = Promise.all([this[lane], this.byKey.get(key)]).then(fn);
+    return this.reserve(lane, [key], fn);
+  }
+
+  runMany<T>(keys: string[], fn: () => Promise<T>): Promise<T> {
+    return this.reserve('write', keys, fn);
+  }
+
+  private reserve<T>(lane: 'read' | 'write', keys: string[], fn: () => Promise<T>): Promise<T> {
+    const result = Promise.all([this[lane], ...keys.map(k => this.byKey.get(k))]).then(fn);
     const done = result.then(
       () => {},
       () => {},
     );
     this[lane] = done;
-    this.byKey.set(key, done);
+    for (const key of keys) this.byKey.set(key, done);
     void done.then(() => {
-      if (this.byKey.get(key) === done) this.byKey.delete(key);
+      for (const key of keys) if (this.byKey.get(key) === done) this.byKey.delete(key);
     });
     return result;
   }

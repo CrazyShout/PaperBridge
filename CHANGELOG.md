@@ -1,5 +1,12 @@
 # PaperBridge changes
 
+## 0.15.0 · Small-file packs and member management
+
+- Automatically combine 2–8 eligible new attachments from one device and one group. Keep independent manifests, SHA-256 checks, per-item authorization and on-demand reads. Preserve individual uploads on older deployments.
+- Bound each payload to 2 MiB and keep packed and single writes in the same serial queue. Verify the cloud copy and all entries before one atomic publication. Retry interrupted requests with the original operation IDs.
+- Align approval controls, separate device details from role decisions and adapt the administrator panel to narrow windows.
+- Upgrade the service first. Once packed objects exist, keep a pack-aware service and audit tools for reads and recovery.
+
 ## 0.14.0 · Automatic uploads and group policy
 
 - Journal new local group attachments on creation and wait for Zotero metadata sync. Keep historical files, other libraries and received copies out of automatic discovery.

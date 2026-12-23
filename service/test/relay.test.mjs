@@ -119,6 +119,7 @@ async function fixture(t, opts = {}) {
       res.end();
       return;
     }
+    if (u.pathname.startsWith('/api/fs/')) (state.requests ??= []).push(u.pathname.slice(8));
     if (u.pathname === '/api/fs/put') {
       const name = decodeURIComponent(req.headers['file-path']);
       state.puts++;
@@ -204,11 +205,14 @@ test('bad remote candidate is never committed and retry reuses the first operati
   assert.equal((await f.put(id)).status, 503);
   assert.equal(f.s.store.manifest('123/FILE0001'), null);
   assert.equal(f.s.store.operation(id).state, 'orphan');
+  assert.deepEqual(f.state.requests.slice(4), ['list', 'put', 'get']);
+  f.state.requests = [];
   const file = path.join(f.stage, id + '.pdf');
   assert.deepEqual(await readFile(file), bytes);
   f.state.bad = false;
   assert.equal((await f.put(id)).status, 200);
   assert.equal(f.state.puts, 1);
+  assert.deepEqual(f.state.requests.slice(4), ['get', 'get']);
   assert.deepEqual(await readFile(file), bytes);
 });
 for (const problem of ['partial', 'redirect', 'bad', 'revoke']) {

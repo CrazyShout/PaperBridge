@@ -156,6 +156,21 @@ Zotero calls are limited to `/keys/current`, group detail, bounded group item ba
 
 Official responses are bounded to 1 MiB and 15 seconds. The authority limits concurrent upstream requests to four and observes `Backoff` and `Retry-After` delays. See [Zotero Web API rate limiting](https://www.zotero.org/support/dev/web_api/v3/basics#rate_limiting). Writes are serialized, up to eight admitted or queued. By default two content responses can be in progress. Low-memory mode permits one. An overloaded transfer returns `503 service_busy` and a retry hint.
 
+### Upload latency on low-memory relays
+
+The relay still accepts one upload body at a time. When slots are available, it overlaps the official key, group and attachment lookups for metadata and write checks within the existing limit of four concurrent Zotero requests. Both write checks require fresh results. A denial, upstream delay or incomplete result can prevent publication.
+
+For a new operation in streaming mode, the relay refreshes the dedicated directory listing before sending the file. A confirmed empty listing with an explicit zero total avoids an extra lookup for a file that has never been uploaded. An incomplete listing blocks the upload. A retry looks up the original path first. Uploads retain the original layout, no-overwrite flag, independent full readback, and final live check before commit. No new client settings or data migration are needed.
+
+### Small attachment packs (0.15)
+
+A low-memory service with membership and a range-capable backend advertises `smallPacks: 1` in authenticated sessions. A compatible desktop batches automatic publications from one device, group and policy generation. Older clients still publish individual items. Clients talking to a server without this capability use the original protocol.
+
+- Each request carries 2–8 synced attachments, up to 1 MiB each and 2 MiB in aggregate plus an eight-byte header. The group limit is checked per member. Larger items, manual uploads and singletons use the individual path. There is one shared writer for both paths.
+- `PUT /v1/groups/<group>/packs` uses the current automatic policy generation, a bounded JSON array in `X-PaperBridge-Pack` (key, parent, MIME, size, SHA-256, operation UUID and item version), and a binary body. The body consists of the ASCII bytes `PBPACK1`, a newline and each immutable snapshot in order. The server derives all extents and file paths. It refreshes key, group and per-item metadata before storage and before commit, checks each signature and digest, and verifies the complete remote object.
+- The object lives in the first item's operation directory as `pack.bin`. The private SQLite object reference holds the logical per-item path and a versioned extent (anchor key, anchor operation, offset, total, digest). The changes feed, manifests and download responses remain per item. Each member has its own publication row and operation ID. Commit is atomic. A lost response can be replayed using the same IDs and snapshots. The legacy service cannot interpret these extents, so keep the pack-aware reader and audit tools after the first successful write. Back up the state directory before deploying.
+- On a read miss the service requests only the desired byte range and validates its bounds and digest. When the provider returns a full response the relay discards the prefix in a stream, stops at the requested end and sends only the verified file to the member after checking current permissions. Cache slots are per attachment and count toward the existing disk budget. No provider URL, other attachment data or pack index is returned to the requesting client.
+
 ## Integrity and capacity
 
 Clients bind operations to one user, profile and attachment. The service records an owner, item, original parent, size and SHA-256 for each admitted operation. New cloud paths follow `/<openlistMount>/<namespace>/<group>/<attachment>/<operation UUID>/op.pdf` for PDFs and use `op.bin` for other formats. Publication uses a synchronous upload, no overwrite, full verified readback, a fresh permission check and a SQLite transaction. Replays must present the original bytes. A wrong parent, different bytes or unverified provider result cannot replace a published manifest.

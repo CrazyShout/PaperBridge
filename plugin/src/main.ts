@@ -21,7 +21,7 @@ import { Files, attachmentType } from './files.ts';
 import { MemberLink, chooseInvite, enrollDevice, checkBinding, privateDir, boundGroup } from './invitation.ts';
 import { Patches } from './patches.ts';
 import { ZoteroGuards } from './guards.ts';
-import { Transport } from './transport.ts';
+import { Transport, type PackUpload } from './transport.ts';
 import { CLIDrive } from './cli-drive.ts';
 import { DirectStorage } from './direct-storage.ts';
 import { Nutstore } from './nutstore.ts';
@@ -562,6 +562,26 @@ export class Controller {
       throw error;
     }
   }
+  private async stageSnapshot(task: Task, item: any, source: string, mimeType: string,
+      digest: { sizeBytes: number; sha256: string }) {
+    const dir = this.h.PathUtils.join(this.stateDir, 'staging');
+    await this.h.IOUtils.makeDirectory(dir, { ignoreExisting: true, permissions: 0o700 });
+    await this.files.noLinks(dir, this.config.dataDir);
+    const snapshot = this.h.PathUtils.join(dir, task.operationId + (mimeType === 'application/pdf' ? '.pdf' : '.bin'));
+    await this.files.noLinks(snapshot, this.config.dataDir);
+    const existingSnapshot = await this.h.IOUtils.exists(snapshot);
+    if (!existingSnapshot) {
+      if (task.snapshot) throw new GateError('snapshot_missing');
+      await this.files.space(dir, digest.sizeBytes);
+      this.writable(item);
+      await this.h.IOUtils.copy(source, snapshot, { noOverwrite: true });
+    }
+    if (!sameContent(await this.files.digest(snapshot, attachmentType(item)), digest))
+      throw new GateError(existingSnapshot ? 'content_conflict' : 'source_changing');
+    if (!sameContent(await this.files.digest(source, attachmentType(item)), digest)) throw new GateError('source_changing');
+    this.writable(item);
+    return snapshot;
+  }
   async publish(item: any, queued?:Task) {
     this.writable(item);
     const target = identityKey(this.identity(item));
@@ -574,7 +594,7 @@ export class Controller {
         key = identityKey(i);
       let task = this.state.tasks[key];
       if(queued && (task!==queued || !automatic(queued)))throw new GateError('task_cancelled');
-      if(!queued && task) delete task.auto;
+      if(!queued && task) { delete task.auto; delete task.pack; }
       if (task?.state === 'cancelled') throw new GateError('task_cancelled');
       if (this.state.conflicts[key]) throw new GateError('local_content_changed');
       if (!task)
@@ -663,22 +683,7 @@ export class Controller {
         // Daily invitations contain no file inventory. The service requires
         // the operator's digest for legacy items and checks it again at commit.
         if (hasLegacyFile && !this.config.daily && baseline !== digest.sha256) throw new GateError('legacy_requires_consensus');
-        const dir = this.h.PathUtils.join(this.stateDir, 'staging');
-        await this.h.IOUtils.makeDirectory(dir, { ignoreExisting: true, permissions: 0o700 });
-        await this.files.noLinks(dir, this.config.dataDir);
-        const snapshot = this.h.PathUtils.join(dir, task.operationId + (mimeType === 'application/pdf' ? '.pdf' : '.bin'));
-        await this.files.noLinks(snapshot, this.config.dataDir);
-        const existingSnapshot = await this.h.IOUtils.exists(snapshot);
-        if (!existingSnapshot) {
-          if (task.snapshot) throw new GateError('snapshot_missing');
-          await this.files.space(dir, digest.sizeBytes);
-          this.writable(item);
-          await this.h.IOUtils.copy(source, snapshot, { noOverwrite: true });
-        }
-        if (!sameContent(await this.files.digest(snapshot, attachmentType(item)), digest))
-          throw new GateError(existingSnapshot ? 'content_conflict' : 'source_changing');
-        if (!sameContent(await this.files.digest(source, attachmentType(item)), digest)) throw new GateError('source_changing');
-        this.writable(item);
+        const snapshot = await this.stageSnapshot(task, item, source, mimeType, digest);
         if (parentAtStart !== (item.parentItem?.key || null)) throw new GateError('parent_changed');
         task.snapshot = snapshot;
         task.parentItemKey = item.parentItem?.key || null;
@@ -760,7 +765,7 @@ export class Controller {
     task.kind = kind;
     // A later failed read can reuse the row of an already published upload.
     // Keep the retry a download across restarts and policy changes.
-    if (kind==='download') delete task.auto;
+    if (kind==='download') { delete task.auto; delete task.pack; }
     return task;
   }
   private wakeQueue(delay = 1000) {
@@ -915,6 +920,152 @@ export class Controller {
       this.indexAt = Date.now() + Math.max(30000, e?.retryAfterMs || 0);
     }
   }
+  private async packReady(tasks: Task[]) {
+    const transport = this.transport;
+    if (!this.config.daily || !(transport instanceof Transport) || !transport.session?.smallPacks) return;
+    const policy = this.membership()?.policy;
+    if (!policy || policy.mode === 'manual') return;
+    const now = Date.now();
+    // Metadata waits are a local poll. Once a sibling is due, a freshly
+    // synced item can join it. Never shorten transport or server backoff.
+    const readyForPack = (t: Task) => t.auto && t.kind === 'upload' && t.attachmentKey && t.groupId &&
+      !t.singleOnly && (due(t, this.userId(), this.config.profileId, now) ||
+        (t.state === 'waiting_metadata' && t.error === 'waiting_metadata' && !t.snapshot)) &&
+      (t.auto.generation === policy.generation || t.auto.generation === 'pending');
+    const groups = new Map<string, Task[]>();
+    // Bound each pass. No history scan or debounce delay for a single pending item.
+    for (const t of tasks) {
+      if (!readyForPack(t)) continue;
+      const bucket = t.groupId + '/' + (t.pack ?? 'new');
+      if (!groups.has(bucket)) groups.set(bucket, []);
+      groups.get(bucket)!.push(t);
+    }
+    for (const bucket of groups.values()) {
+      if (!bucket.some(t => due(t, this.userId(), this.config.profileId, now))) continue;
+      // Partition the entire due queue, including subsequent packs beyond the first eight.
+      let work = bucket;
+      while (work.length > 1) {
+        const remaining = await this.tryPack(work, policy, transport, readyForPack);
+        if (!remaining || remaining.length >= work.length) break;
+        work = remaining;
+      }
+    }
+  }
+
+  private async tryPack(work: Task[], policy: import('./policy.ts').UploadPolicy, transport: Transport,
+      readyForPack: (t: Task) => unknown) {
+      const candidates: { task: Task; item: any; key: string }[] = [];
+      let bytes = 8;
+      for (const task of work) {
+        if (candidates.length >= 8) break;
+        if (!this.running || this.state.paused || !this.sameAccount() || this.restartRequired) return;
+        try {
+          const item = await this.taskItem(task);
+          if (!item || !item.synced || !item.version || item.attachmentSyncedHash || !this.managed(item)) continue;
+          this.writable(item);
+          const key = identityKey(this.identity(item));
+          if (this.state.tasks[key] !== task || this.state.manifests[key] || this.state.hints?.[key] ||
+              this.state.conflicts[key] || !includesType(policy, attachmentType(item))) continue;
+          const { size } = await this.h.IOUtils.stat(item.getFilePath());
+          if (!Number.isSafeInteger(size) || size < 8 || size > Math.min(1048576, policy.maxBytes) ||
+              bytes + size > Math.min(2097160, this.config.maxBytes)) continue;
+          candidates.push({ task, item, key });
+          bytes += size;
+        } catch { /* The normal queue diagnoses individual files. */ }
+      }
+      if (candidates.length < 2) return;
+      const batchId = candidates.map(x => x.task.operationId).join(',');
+      if (work[0].pack && batchId !== work[0].pack) return;
+      await this.transfers.runMany(candidates.map(x => x.key), async () => {
+        const progress = this.activity.begin(candidates.length + ' 份附件', false);
+        const entries: PackUpload[] = [];
+        const check = () => {
+          if (!this.running || this.restartRequired || this.state.paused || this.state.isolationFault)
+            throw new GateError('sync_busy');
+          if (this.membership()?.policy?.generation !== policy.generation) throw new GateError('policy_changed');
+          for (const { task, item, key } of candidates) {
+            this.writable(item);
+            assertBinding(task, this.userId(), this.config.profileId);
+            if (this.state.tasks[key] !== task || !task.auto || task.auto.generation !== policy.generation ||
+                task.kind !== 'upload' || !automatic(task) || identityKey(this.identity(item)) !== key ||
+                this.state.conflicts[key]) throw new GateError('pack_split');
+            const e = entries.find(e => e.operationId === task.operationId);
+            if (e && (!item.synced || item.version !== e.version || item.attachmentSyncedHash ||
+                item.getFilePath() !== e.source || attachmentType(item) !== e.manifest.mimeType ||
+                (item.parentItem?.key || null) !== e.manifest.parentItemKey)) throw new GateError('pack_split');
+          }
+        };
+        let sent = false;
+        try {
+          progress.stage('准备上传');
+          for (const { task, item, key } of candidates) {
+            if (this.state.tasks[key] !== task || !readyForPack(task) || this.state.manifests[key] ||
+                this.state.hints?.[key] || this.state.conflicts[key]) return;
+            await this.admitAutomatic(task, item);
+            this.writable(item);
+            const source = await this.files.attachmentPath(item);
+            const mimeType = attachmentType(item);
+            const parent = item.parentItem?.key || null;
+            const version = item.version;
+            if (mimeType === 'text/html') {
+              const paths = await this.h.IOUtils.getChildren(this.h.PathUtils.parent(source));
+              if (paths.some((p: string) => p !== source && !this.h.PathUtils.filename(p).startsWith('.zotero'))) return;
+            }
+            if (task.snapshot && task.parentItemKey !== parent) return;
+            const digest = await this.files.digest(source, mimeType);
+            if (digest.sizeBytes > 1048576 || digest.sizeBytes > policy.maxBytes) return;
+            const path = await this.stageSnapshot(task, item, source, mimeType, digest);
+            entries.push({ source, path, version, operationId: task.operationId, manifest: {
+              ...this.identity(item), ...digest, schemaVersion: 1, zoteroAPIOrigin: ORIGIN, libraryType: 'group',
+              parentItemKey: parent, manifestRevision: 1, contentRevision: 1, status: 'ready', mimeType,
+            } });
+          }
+          if (entries.reduce((n, e) => n + e.manifest.sizeBytes, 8) !== bytes) return;
+          check();
+          candidates.forEach(({ task }, i) => {
+            task.pack = batchId;
+            task.snapshot = entries[i].path;
+            task.parentItemKey = entries[i].manifest.parentItemKey;
+            task.state = 'uploading';
+            delete task.error;
+            delete task.nextAttemptAt;
+          });
+          await this.save();
+          check();
+          progress.stage('上传并核验');
+          sent = true;
+          const reply = await transport.publishPack(entries, policy.generation, check);
+          check();
+          candidates.forEach(({ task, key }, i) => {
+            this.state.manifests[key] = reply[i];
+            if (this.state.hints) delete this.state.hints[key];
+            ready(task);
+          });
+          await this.save();
+          for (const { item } of candidates) await this.verify(item);
+        } catch (e: any) {
+          // Local preparation errors and per-item conflicts are isolated by
+          // the existing single-file path. Never downgrade a failed grant.
+          if (!sent || candidates.every(x => x.task.state === 'ready')) return;
+          const code = e instanceof GateError ? e.code : 'transport_failed';
+          const failedAt = Date.now();
+          for (const { task } of candidates) {
+            if (!automatic(task)) continue;
+            if (code === 'pack_split' || code === 'invalid_pack' || code === 'policy_size') {
+              task.singleOnly = true;
+              delete task.pack;
+              task.state = 'waiting_metadata';
+              continue;
+            }
+            failed(task, code, failedAt, e?.retryAfterMs);
+          }
+          await this.save();
+        } finally { progress.finish(); }
+      });
+      const selected = new Set(candidates.map(c => c.task));
+      return work.filter(t => !selected.has(t));
+  }
+
   private async runQueue() {
     if (!this.running || this.restartRequired) return;
     this.queueBusy = true;
@@ -942,7 +1093,14 @@ export class Controller {
       if (!this.running || this.restartRequired || !this.sameAccount()) return;
       if (Date.now() - this.lastReconcile >= 120000) await this.reconcile();
       if (this.state.paused || this.state.isolationFault || this.restartRequired) return;
-      for (const task of this.activeTasks()) {
+      // Only dispatch tasks due at the beginning of this pass. New arrivals
+      // and elapsed deadlines join the next batch instead of leaking into
+      // the slower single-file loop while an earlier pack is in flight.
+      const passStart = Date.now();
+      const work = this.activeTasks();
+      await this.packReady(work);
+      for (const task of work) {
+        if (task.auto && !due(task, this.userId(), this.config.profileId, passStart)) continue;
         if (
           !this.running ||
           this.state.paused ||

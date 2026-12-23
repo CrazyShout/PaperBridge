@@ -90,6 +90,7 @@ export class ZoteroAuthority {
     const cached = this.cache.get(cacheKey);
     if (
       !context.requireAdmin &&
+      !context.includeMetadata &&
       !context.batch?.length &&
       !write &&
       !context.fresh &&
@@ -105,17 +106,15 @@ export class ZoteroAuthority {
     // A known failure must invalidate every related parent/item/group cache variant.
     this.cache.delete(cacheKey);
     try {
-      // For a bound request or post-read check these three independent requests can start
-      // together. All must finish successfully before any document is released.
-      const parallelRead =
-        !!item &&
-        !write &&
-        (context.fresh || context.boundRead) &&
-        !context.includeMetadata &&
-        this.inFlight <= 1;
+      // File transfers revalidate key, group and item against the same
+      // official origin. Overlap independent lookups only with three free
+      // slots. No file or grant is released until all three are validated.
+      const canOverlap = !!item && (!write || context.includeMetadata);
+      const parallelCheck = canOverlap && this.inFlight <= 1 &&
+        (context.includeMetadata || context.fresh || context.boundRead);
       const path = '/groups/' + group;
       let current, response, itemResponse;
-      if (parallelRead) {
+      if (parallelCheck) {
         const reads = await Promise.allSettled(
           ['/keys/current', path, path + '/items/' + item].map((p) => this.json(key, p, context)),
         );
@@ -132,7 +131,7 @@ export class ZoteroAuthority {
       if (rights?.library !== true) throw fail(403, 'permission_denied');
       // Once scope is established the two independent reads can overlap.
       // Wait for both results, including a failed sibling, before releasing the grant.
-      const parallel = !parallelRead && !!item && !write && this.inFlight <= 2;
+      const parallel = !parallelCheck && canOverlap && this.inFlight <= 2;
       if (parallel) {
         const pair = await Promise.allSettled([
           this.json(key, path, context),
@@ -141,7 +140,7 @@ export class ZoteroAuthority {
         for (const result of pair) if (result.status === 'rejected') throw result.reason;
         response = pair[0].value;
         itemResponse = pair[1].value;
-      } else if (!parallelRead) response = await this.json(key, path, context);
+      } else if (!parallelCheck) response = await this.json(key, path, context);
       const g = response.data;
       const closed = g?.type === 'PublicClosed' && this.closedMembershipGroups.includes(group) &&
         ['members','admins'].includes(g.fileEditing) && ['members','admins'].includes(g.libraryEditing) &&
@@ -164,7 +163,7 @@ export class ZoteroAuthority {
       let metadata;
       if (item) {
         const record =
-            parallel || parallelRead ? itemResponse : await this.json(key, path + '/items/' + item, context),
+            parallel || parallelCheck ? itemResponse : await this.json(key, path + '/items/' + item, context),
           d = record.data;
         if (
           !d ||
@@ -183,6 +182,23 @@ export class ZoteroAuthority {
         };
       }
       const value = { userId, write: canWrite };
+      if (context.packKeys) {
+        const keys = context.packKeys;
+        if (item || !write || !context.fresh || !Array.isArray(keys) || keys.length < 2 || keys.length > 8 ||
+            keys.some(k => !/^[A-Z0-9]{8}$/.test(k)) || new Set(keys).size !== keys.length)
+          throw fail(400, 'invalid_pack');
+        const records = await this.json(key, path + '/items?itemKey=' + keys.join(',') + '&limit=24', context);
+        if (!Array.isArray(records) || records.length !== keys.length) throw fail(409, 'pack_split');
+        value.packMetadata = new Map();
+        for (const record of records) {
+          const d = record?.data;
+          if (!stored(d) || !keys.includes(record.key) || record.key !== d.key || value.packMetadata.has(d.key))
+            throw fail(409, 'pack_split');
+          value.packMetadata.set(d.key, {
+            parent: d.parentItem || null, type: d.contentType, official: !!(d.md5 || d.mtime), version: record.version,
+          });
+        }
+      }
       if (context.batch?.length) {
         if (item || write || !context.fresh) throw fail(400, 'invalid_batch');
         value.visible = await this.visible(key, group, context.batch, context);

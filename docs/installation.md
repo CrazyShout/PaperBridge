@@ -3,7 +3,7 @@
 Use a [supported desktop build](supported-builds.md) on macOS or Windows 11 x64. Windows requires the OpenSSH Client optional feature. Install the same verified XPI on either platform. For [device approvals](membership.zh-CN.md), ask the [operator](operations.md) for the shared server profile. Legacy deployments can use private invitations.
 
 1. Join the group. Sign in to the usual Zotero profile and sync data until the group appears. Wait for the current sync to finish.
-2. Open Tools → Plugins → gear → Install Plugin From File… and choose the unextracted [PaperBridge 0.14.0 XPI](https://github.com/CrazyShout/PaperBridge/releases/download/v0.14.0/PaperBridge-0.14.0.xpi). Both platforms use the same XPI.
+2. Open Tools → Plugins → gear → Install Plugin From File… and choose the unextracted [PaperBridge 0.15.0 XPI](https://github.com/CrazyShout/PaperBridge/releases/download/v0.15.0/PaperBridge-0.15.0.xpi). Both platforms use the same XPI.
 3. Choose Tools → PaperBridge → 导入服务器设置或邀请… and verify the group, sender and destination. With a shared profile, enter your name, contact email and requested role. Send your numeric Zotero ID and ten-character device code to the administrator through a known private channel. Check 申请进度 or let the plugin poll while open. Each device needs approval. A legacy single-device invitation instead activates on confirmation and should be discarded after use.
 4. Use 检查服务连接 to check service access. Start Zotero normally next time. Keep your existing global sync preferences. The plugin intercepts native file transfer for the invited group while active. Other groups and the personal library retain their previous behavior.
 5. Open the PaperBridge status to check the current group policy. After approval, add an authorized stored file to the group from this desktop. Zotero syncs metadata first. In automatic mode, eligible new attachments then upload without a menu action. Double-click a paper’s attachment on the other device to fetch it. For an older attachment or manual mode, sync the record, then select the attachment or a note with embedded images and choose 发布所选附件…. Add a new attachment for a revision.
@@ -15,6 +15,10 @@ An older isolated setup continues to use its original launcher. For migration, f
 ## Group policy
 
 After upgrading the private service, an owner or approved administrator with current write permission can open Tools → PaperBridge → 成员管理… → 群组同步设置. Choose manual, new PDFs only, or all supported new attachments. Set the per-upload cap and retry preference, then save and verify the returned policy. Existing local files, downloaded copies and edits do not trigger publication. Only add content to this group that you intend to share. See [operations](operations.md).
+
+## Small files
+
+Supported services can accept 2–8 new automatic uploads in one pack. Each source is at most 1 MiB, with up to 2 MiB of payload per pack. You can still open each attachment independently. Single files, manual publications and larger items follow the individual path. An existing binding stays in place when you update. Ask the operator to upgrade the service before the clients.
 
 ## Updates
 

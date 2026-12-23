@@ -1,8 +1,8 @@
-# PaperBridge 0.14.0 · 日常 Zotero 使用指南
+# PaperBridge 0.15.0 · 日常 Zotero 使用指南
 
 使用日常 Zotero 登录自己的账号，加入管理员指定的群组。插件使用当前文库的原条目、附件和批注，无需另开窗口或创建文库。
 
-[下载 PaperBridge-0.14.0.xpi](https://github.com/CrazyShout/PaperBridge/releases/download/v0.14.0/PaperBridge-0.14.0.xpi) · [GitHub 稳定版与 SHA256SUMS.txt](https://github.com/CrazyShout/PaperBridge/releases/latest)
+[下载 PaperBridge-0.15.0.xpi](https://github.com/CrazyShout/PaperBridge/releases/download/v0.15.0/PaperBridge-0.15.0.xpi) · [GitHub 稳定版与 SHA256SUMS.txt](https://github.com/CrazyShout/PaperBridge/releases/latest)
 
 本版适用于已验证的 Zotero 10.0.11（macOS 和 Windows 11 x64）。Mac 在「Zotero → 设置 → 同步」登录，Windows 在「编辑 → 设置 → 同步」登录。请保留原有文件同步设置。
 
@@ -17,10 +17,16 @@
 
 ## 升级与兼容性
 
-- 已激活的 0.13.0 设备保留原绑定，无需重新申请。0.12.0 需手动覆盖安装一次。更新后请先运行「检查服务连接」。
+- 已激活的 0.13.0 和 0.14.0 设备保留原绑定，无需重新申请。0.12.0 需手动覆盖安装一次。更新后请先运行「检查服务连接」。
 - 从 0.12.1 起，Zotero 定期读取 GitHub 最新稳定版的更新清单。启用自动更新时，它会下载兼容的新版并校验 SHA-256。插件不会替你更改更新偏好。打开「工具 → 插件」进入 PaperBridge 详情，可单独查看允许自动更新的选项。
 - 在「工具 → PaperBridge → 检查更新与兼容性…」查看本机版本、构建号、当前自动更新状态和有无兼容更新。这个操作只检查 PaperBridge。要立即安装，打开「工具 → 插件」并在插件详情或齿轮菜单中选择「Check for Updates」。齿轮菜单可能检查全部插件。若访问 GitHub 失败，稍后重试或从可信管理员处获取相同 XPI。
 - **升级 Zotero 前**先核对[已支持的构建](supported-builds.md)。已绑定的日常版若收到 Zotero 已下载或准备就绪的更新通知，会在检测到未知构建时提醒。外部安装、已经停用的插件等情况可能没有提醒。菜单消失后，官方群组附件将按原偏好处理。请暂停新增和修改组内附件，核对插件状态与群组同步设置，联系管理员。不要强改兼容版本或降级文库。
+
+## 小文件如何上传
+
+在「工具 → PaperBridge → 成员管理… → 群组同步设置」中，管理员可核对当前组策略。组员在「查看传输状态」中查看自己的上传方式。启用自动上传且服务支持打包时，同一台设备新增、题录已同步的小附件可自动合并。每包 2–8 份，每份最多 1 MiB，合计不超过 2 MiB。无需手动压缩或解压。单份、大文件和手动发布沿用逐件传输。
+
+打开附件时只取所选文件。笔记会按需取回它引用的图片。临时断网后按群组重试策略继续，保持 Zotero 运行即可。若出现权限或内容冲突，请保留本机原件并联系管理员。
 
 ## 阅读和发布
 

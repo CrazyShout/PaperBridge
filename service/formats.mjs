@@ -10,6 +10,7 @@ export function leaf(mime) {
   return mime === 'application/pdf' ? 'op.pdf' : 'op.bin';
 }
 export function validPrefix(b, mime = 'application/pdf') {
+  if (mime === 'application/x-paperbridge-pack') return b.subarray(0,8).toString('hex') === '50425041434b310a';
   if (mime === 'application/pdf') return b.subarray(0,5).toString() === '%PDF-';
   if (mime === 'image/png') return b.subarray(0,8).toString('hex') === '89504e470d0a1a0a';
   if (mime === 'image/jpeg') return b.subarray(0,3).toString('hex') === 'ffd8ff';

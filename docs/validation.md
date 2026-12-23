@@ -1,12 +1,14 @@
 # Verification scope
 
-Versions 0.12 through 0.14 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
+Versions 0.12 through 0.15 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
 
 ## Automated coverage
 
 The [test guide](../tests/README.md) describes the reproducible checks. They exercise permission changes, operator renewal, invitation replay, withdrawal, cache integrity, retry behavior, conflict handling, installation and packaging. The public build adds checks for deployment-specific storage and the forwarding username. Normal CI uses synthetic records, local HTTP listeners and simulated upstream services. No personal library or cloud credentials are required.
 
 ## Desktop and service trials
+
+For 0.15, two authenticated test accounts on macOS and Windows submitted four concurrent pack requests each through the native transport to an isolated low-memory OpenList service. Each pack contained eight deterministic HTML fixtures of 256 KiB. The service committed 64 individual records in eight objects, with full object verification and separate per-file range checks. This exercises eight concurrent uploads from two accounts. The separate local test uses eight distinct simulated device grants and revokes one while queued. The test suite covers partial data, restart, backup, old clients and independent attachment access. Native dialog checks cover pending requests, approved devices and upload policy at three panel widths.
 
 For 0.14, two authenticated test accounts on macOS and Windows 11 x64 used the packaged plugin code with an isolated driver on Zotero 10.0.11. Five prior papers stayed out of the queue. Each device added a new test copy of a different paper. The opposite device fetched each from an empty local path and verified its digest. One test restarted Zotero before metadata sync. The ordinary member received the owner’s switch to manual. Additional native tests used synthetic fixtures, including manual fallback, images, single-file snapshots and a personal-library copy. An in-flight policy change was tested with local SQLite and simulated cloud storage.
 

@@ -1,3 +1,4 @@
+import { extent } from './pack.mjs';
 import { formats, leaf } from './formats.mjs';
 import { fail, uuid, mountName } from './common.mjs';
 
@@ -15,7 +16,8 @@ export function verifyRecord(config, identity, manifest, object) {
     throw fail(500, 'invalid_manifest_record');
   };
   if (!validIdentity(identity) || typeof object !== 'string' || !manifest) bad();
-  const parts = object.split('/');
+  const packed = extent(object, manifest.sizeBytes);
+  const parts = (packed?.logical ?? object).split('/');
   if (
     parts.length !== 7 ||
     parts[0] !== '' ||
@@ -64,7 +66,7 @@ export function auditRecords(db, config) {
       invalidManifests++;
     }
   }
-  const live = db.prepare('SELECT json FROM manifests WHERE identity=?');
+  const live = db.prepare('SELECT json, object FROM manifests WHERE identity=?');
   for (const op of db.prepare('SELECT * FROM operations').iterate()) {
     try {
       const binding = JSON.parse(op.binding);
@@ -72,7 +74,7 @@ export function auditRecords(db, config) {
         !uuid.test(op.id) ||
         !validIdentity(op.identity) ||
         binding.identity !== op.identity ||
-        op.object !==
+        (extent(op.object, binding.sizeBytes)?.logical ?? op.object) !==
           '/' + mountName(config) + '/' + namespace + '/' + op.identity + '/' + op.id + '/' + leaf(binding.mimeType ?? 'application/pdf') ||
         !uuid.test(binding.owner) ||
         !group.test(binding.userId) ||
@@ -86,6 +88,7 @@ export function auditRecords(db, config) {
         const m = JSON.parse(op.manifest);
         if (
           live.get(op.identity)?.json !== op.manifest ||
+          (op.object.includes('#') && live.get(op.identity)?.object !== op.object) ||
           m.mimeType !== (binding.mimeType ?? 'application/pdf') ||
           m.sha256 !== binding.sha256 ||
           m.sizeBytes !== binding.sizeBytes ||
