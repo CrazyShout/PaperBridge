@@ -1,3 +1,4 @@
+import { usageReader } from './usage.mjs';
 import { groupPolicy, setGroupPolicy } from './policy.mjs';
 import { isIP } from 'node:net';
 import { randomBytes } from 'node:crypto';
@@ -299,7 +300,7 @@ async function apply(store, c, authority, input, receipt) {
   }
   return response(store, c, existing());
 }
-function view(store, c, manager, who) {
+function view(store, c, manager, who, withUsage) {
   const m = c.membership,
     db = store.db;
   const rows = db
@@ -310,13 +311,30 @@ function view(store, c, manager, who) {
  ORDER BY a.status DESC, a.created DESC LIMIT 257`,
     )
     .all(m.siteId, m.groupId, sponsor(store, c).owner, manager);
+  const metrics = withUsage ? usageReader(db,m.groupId) : null;
+  // Legacy invitations have no contact form. They remain operator-managed
+  // and are only shown to the pinned owner, without any credential material.
+  const legacy = metrics && manager === 'owner' ? db.prepare(
+    `SELECT i.id,i.recipient,i.canwrite FROM invitations i
+     WHERE i.sponsor=? AND i.group_id=? AND i.revoked=0 AND i.device IS NOT NULL AND i.id<>?
+     AND NOT EXISTS(SELECT 1 FROM applications a WHERE a.request_id=i.id)
+     ORDER BY i.rowid LIMIT 129`
+  ).all(sponsor(store,c).owner,m.groupId,m.adminDevice) : [];
   return {
+    ...(metrics ? {
+      stats: {version:1, now:metrics.now, total:metrics.total},
+      legacyMore: legacy.length>128,
+      legacy: legacy.slice(0,128).map(d=>({
+        id:d.id, userId:d.recipient, role:d.canwrite?'member':'reader', usage:metrics.read(d.id),
+      })),
+    } : {}),
     role: manager,
     policy:groupPolicy(db,c),
     groupId: m.groupId,
     items: rows.map((row) => {
       const { name, email } = JSON.parse(store.unseal(row.contact));
       return {
+        ...(metrics && row.status==='approved' ? {usage:metrics.read(row.request_id)} : {}),
         id: row.request_id,
         name,
         email,
@@ -332,7 +350,7 @@ function view(store, c, manager, who) {
     }),
   };
 }
-async function manage(store, c, authority, token, session, data) {
+async function manage(store, c, authority, token, session, data, withUsage) {
   const { db } = store,
     m = c.membership;
   const role = roleFor(store, c, session);
@@ -368,7 +386,7 @@ async function manage(store, c, authority, token, session, data) {
     if (role !== 'owner') throw denied();
     return serverProfile(c);
   }
-  if (data.action === 'list') return view(store, c, role, session.userId);
+  if (data.action === 'list') return view(store, c, role, session.userId, withUsage);
   if (typeof data.id !== 'string' || !uuid.test(data.id)) throw denied();
   const load = () =>
     db
@@ -529,7 +547,8 @@ export function membershipHandler(store, c, authority) {
       if (management) {
         const session = store.session(token);
         expire(store.db);
-        return await manage(store, c, authority, token, session, input);
+        return await manage(store, c, authority, token, session, input,
+          req.headers['x-paperbridge-stats'] === '1');
       }
       if (req.url === '/v1/apply') {
         if (Date.now() - window >= 60000) {

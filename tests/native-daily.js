@@ -210,7 +210,13 @@ async function startup({ rootURI }) {
       c.transport.validateConnection = async () => {};
       c.transport.manage = async (data) => {
         if (data.action === 'list')
-          return { role: 'owner', groupId: membership.groupId, items, policy: membership.policy };
+          return { role: 'owner', groupId: membership.groupId, policy: membership.policy,
+            stats: {version:1,now:Date.now(),total:24},
+            items: items.map(i=>i.status==='pending' ? i : {...i,usage:{
+              seen:Date.now(),checked:Date.now(),indexed:12,uploads:3,upBytes:1024,downloads:2,
+              downBytes:2097152,lastAt:Date.now(),direction:'down',result:'cloud',
+            }}),
+          };
         if (data.action === 'policy') {
           membership.policy = {
             ...data,
@@ -299,6 +305,10 @@ async function startup({ rootURI }) {
       button('已授权').click();
       await waitUntil(() => button('撤销权限'));
       check(find('panel').textContent.includes('只读成员') && !button('通过'), 'approved-device-row');
+      const metrics = find('panel').querySelector('.pb-metrics');
+      check(metrics?.querySelectorAll('.pb-metric').length===4 &&
+        ['在线','12 / 24','3 份','2 份','1 KiB','2 MiB','下载失败','网盘暂不可用']
+          .every(label=>metrics.textContent.includes(label)),'private-device-summary');
       await inspectLayout('approved');
       button('撤销权限').click();
       await waitUntil(() => find('panel')?.textContent.includes('暂无已批准'));

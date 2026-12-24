@@ -1,12 +1,14 @@
 # Verification scope
 
-Versions 0.12 through 0.15 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
+Versions 0.12 through 0.16 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
 
 ## Automated coverage
 
 The [test guide](../tests/README.md) describes the reproducible checks. They exercise permission changes, operator renewal, invitation replay, withdrawal, cache integrity, retry behavior, conflict handling, installation and packaging. The public build adds checks for deployment-specific storage and the forwarding username. Normal CI uses synthetic records, local HTTP listeners and simulated upstream services. No personal library or cloud credentials are required.
 
 ## Desktop and service trials
+
+The 0.16 checks exercise role-filtered summaries, interrupted transfers, idempotent publication, packed payloads, eight concurrent device grants, index acknowledgement and revocation. The macOS and Windows native drivers also verify the responsive administrator view. Device activity is a five-minute estimate. A completed server response cannot establish that a reader opened a document.
 
 The 0.15.1 automated tests start a directory with 124 simulated entries and submit eight full packs under eight distinct device grants. They check the 128/4 split, restart the service and replay all original operation IDs without duplicate writes. A separate test revokes one waiting device and checks that the other seven succeed. These checks use local storage fixtures. The native two-account load test measures concurrency separately from identity isolation.
 

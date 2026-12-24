@@ -20,6 +20,7 @@ export type Membership = {
 };
 export type PackUpload = { source: string; path: string; manifest: Manifest; version: number; operationId: string };
 export type SessionInfo = {
+  deviceStats?: boolean;
   smallPacks?: boolean;
   membership?: Membership;
   publicationIndex?: boolean;
@@ -233,6 +234,7 @@ export class Transport {
           if (member?.policy !== undefined) member.policy=parsePolicy(member.policy,s.maxBytes ?? this.config.maxBytes);
           this.session = {
             ...(member ? { membership: member } : {}),
+            ...(member && s.deviceStats === 1 ? { deviceStats: true } : {}),
             ...(member && s.smallPacks === 1 ? { smallPacks: true } : {}),
             publicationIndex: s.publicationIndex === 1,
             attachmentFormats: Array.isArray(s.attachmentFormats)
@@ -265,8 +267,10 @@ export class Transport {
       throw new GateError('permission_denied');
     return this.request(
       this.config.endpoint!.replace(/\/$/, '') + '/v1/manage',
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
-      (response) => this.json(response, 262144),
+      { method: 'POST', headers: body.action === 'list'
+          ? { 'Content-Type': 'application/json', 'X-PaperBridge-Stats': '1' }
+          : { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+      (response) => this.json(response, 524288),
     );
   }
   private async json(response: Response, limit = 16384) {

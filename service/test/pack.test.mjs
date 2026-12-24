@@ -270,6 +270,9 @@ for (const revoke of [false,true]) test(revoke
       assert.equal(f.state.puts,8);
       assert.equal(f.db.prepare("SELECT value FROM meta WHERE name='pack-bucket:123'").get().value,cursor);
     }
+    const counters = f.db.prepare('SELECT uploads,up_bytes FROM device_usage').all();
+    assert.equal(counters.length, revoke ? 7 : 8);
+    assert(counters.every(r=>r.uploads===8 && r.up_bytes===8*body.length));
     assert.deepEqual(auditRecords(f.db,f.config),{invalidManifests:0,invalidOperations:0});
   } finally {
     release.resolve();
@@ -314,4 +317,30 @@ test('prior pack references survive a restart, including recovery after a lost c
   assert.deepEqual(Buffer.from(await (await f.get()).arrayBuffer()),html);
   assert.deepEqual(auditRecords(f.db,f.config),{invalidManifests:0,invalidOperations:0});
   assert.equal((await f.backup()).manifests,3);
+});
+
+test('pack usage survives restart and replay, counts content only and classifies failures', async t=>{
+  const f=await fixture(t);
+  const read=()=>f.db.prepare('SELECT * FROM device_usage').get();
+  assert.equal((await f.send()).status,200);
+  assert.equal(read().uploads,3);
+  assert.equal(read().up_bytes,bytes.length-8);
+  await f.run();
+  assert.equal((await f.send()).status,200);
+  assert.equal(read().uploads,3);
+  assert.equal(read().result,'unchanged');
+  assert.equal((await f.call('items/FILE0001')).status,200);
+  assert.equal(read().downloads,0);
+  for (const n of [1,0,1]) await (await f.get(n)).arrayBuffer();
+  assert.equal(read().downloads,3);
+  assert.equal(read().down_bytes,2*html.length+pdf.length);
+  f.state.ignoreRange=true;
+  f.state.corruptMiddle=true;
+  assert.equal((await f.get(1)).status,503);
+  assert.equal(read().result,'integrity');
+  assert.equal(read().downloads,3);
+  assert.equal(read().direction,'down');
+  assert.equal(f.db.prepare('SELECT count(*) n FROM device_usage').get().n,1);
+  for (const r of rows) for (const part of [r[0],r[1],r[4],r[5]])
+    assert(!JSON.stringify(read()).includes(part));
 });

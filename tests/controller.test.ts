@@ -1724,3 +1724,24 @@ test('a sync notification alone cannot publish an unsynced item or a paused job'
   assert.equal(f.sends(), 0);
   await f.c.stop();
 });
+
+test('failed index persistence cannot advance the next device acknowledgement',async()=>{
+  const f=await p3Harness();
+  const prior='b'.repeat(24)+'.1', next='b'.repeat(24)+'.2';
+  f.c.state.publicationCursors={'test-space/123':prior};
+  const incoming:string[]=[];
+  (f.c.transport as any).changes=async(_:string,cursor:string)=>{
+    incoming.push(cursor);
+    return {entries:[f.manifest],more:false,cursor:next};
+  };
+  const save=f.c.save.bind(f.c);
+  f.c.save=async()=>{throw Error('local storage unavailable');};
+  await (f.c as any).refreshIndex();
+  assert.equal(f.c.state.publicationCursors['test-space/123'],prior);
+  f.c.save=save;
+  (f.c as any).indexAt=0;
+  await (f.c as any).refreshIndex();
+  assert.deepEqual(incoming,[prior,prior]);
+  assert.equal(f.c.state.publicationCursors['test-space/123'],next);
+  await f.c.stop();
+});

@@ -212,7 +212,10 @@ export async function publishPack(req, pack, env) {
       } else if (prior?.state === 'committed') throw fail(500, 'invalid_operation_record');
     }
     const reply = { entries: parts.map(p => p.manifest) };
-    if (committed === parts.length) return reply;
+    if (committed === parts.length) {
+      env.usage?.uploaded(0, 0);
+      return reply;
+    }
     if (committed || (found && found !== parts.length)) throw fail(409, 'pack_split');
     check();
     transaction(store.db, () => {
@@ -238,6 +241,7 @@ export async function publishPack(req, pack, env) {
           insert.run(p.identity, json, p.object);
           commit.run(json, p.op);
         }
+        env.usage?.uploaded(parts.length, parts.reduce((n,p) => n + p.manifest.sizeBytes, 0));
       });
       for (const p of parts) {
         if (!cache.eligible(p)) continue;

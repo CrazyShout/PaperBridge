@@ -1,12 +1,16 @@
-# PaperBridge 0.15.1 · 日常 Zotero 使用指南
+# PaperBridge 0.16.0 · 日常 Zotero 使用指南
 
 使用日常 Zotero 登录自己的账号，加入管理员指定的群组。插件使用当前文库的原条目、附件和批注，无需另开窗口或创建文库。
 
-[下载 PaperBridge-0.15.1.xpi](https://github.com/CrazyShout/PaperBridge/releases/download/v0.15.1/PaperBridge-0.15.1.xpi) · [GitHub 稳定版与 SHA256SUMS.txt](https://github.com/CrazyShout/PaperBridge/releases/latest)
+[下载 PaperBridge-0.16.0.xpi](https://github.com/CrazyShout/PaperBridge/releases/download/v0.16.0/PaperBridge-0.16.0.xpi) · [GitHub 稳定版与 SHA256SUMS.txt](https://github.com/CrazyShout/PaperBridge/releases/latest)
 
 本版适用于已验证的 Zotero 10.0.11（macOS 和 Windows 11 x64）。Mac 在「Zotero → 设置 → 同步」登录，Windows 在「编辑 → 设置 → 同步」登录。请保留原有文件同步设置。
 
 > **主管理员和组员请先看[设备申请与管理指南](membership.zh-CN.md)。** 只有通用服务器设置可在本组内分享，个人邀请和本机回执请妥善保管。
+
+## 设备统计
+
+升级服务后，管理员可在「成员管理… → 已授权」点「刷新」，查看近 5 分钟是否有活动、最近连接、索引确认进度、传输总量及最近结果。只保留设备汇总，不记录阅读明细。索引进度和下载是两个独立指标。详见[统计口径与隐私](membership.zh-CN.md)。
 
 ## 首次安装
 

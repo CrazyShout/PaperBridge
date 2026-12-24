@@ -1,9 +1,11 @@
 # Install in an existing Zotero library
 
+With the 0.16 service, authorized managers can see recent device activity, index progress, cumulative file counts and bytes and the latest transfer outcome. The service stores one aggregate per device and clears it on revocation. No per-document reading history is collected. Existing bindings continue working.
+
 Use a [supported desktop build](supported-builds.md) on macOS or Windows 11 x64. Windows requires the OpenSSH Client optional feature. Install the same verified XPI on either platform. For [device approvals](membership.zh-CN.md), ask the [operator](operations.md) for the shared server profile. Legacy deployments can use private invitations.
 
 1. Join the group. Sign in to the usual Zotero profile and sync data until the group appears. Wait for the current sync to finish.
-2. Open Tools → Plugins → gear → Install Plugin From File… and choose the unextracted [PaperBridge 0.15.1 XPI](https://github.com/CrazyShout/PaperBridge/releases/download/v0.15.1/PaperBridge-0.15.1.xpi). Both platforms use the same XPI.
+2. Open Tools → Plugins → gear → Install Plugin From File… and choose the unextracted [PaperBridge 0.16.0 XPI](https://github.com/CrazyShout/PaperBridge/releases/download/v0.16.0/PaperBridge-0.16.0.xpi). Both platforms use the same XPI.
 3. Choose Tools → PaperBridge → 导入服务器设置或邀请… and verify the group, sender and destination. With a shared profile, enter your name, contact email and requested role. Send your numeric Zotero ID and ten-character device code to the administrator through a known private channel. Check 申请进度 or let the plugin poll while open. Each device needs approval. A legacy single-device invitation instead activates on confirmation and should be discarded after use.
 4. Use 检查服务连接 to check service access. Start Zotero normally next time. Keep your existing global sync preferences. The plugin intercepts native file transfer for the invited group while active. Other groups and the personal library retain their previous behavior.
 5. Open the PaperBridge status to check the current group policy. After approval, add an authorized stored file to the group from this desktop. Zotero syncs metadata first. In automatic mode, eligible new attachments then upload without a menu action. Double-click a paper’s attachment on the other device to fetch it. For an older attachment or manual mode, sync the record, then select the attachment or a note with embedded images and choose 发布所选附件…. Add a new attachment for a revision.

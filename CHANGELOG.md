@@ -1,5 +1,12 @@
 # PaperBridge changes
 
+## 0.16.0 · Private device summaries
+
+- Show recent activity, confirmed index progress, upload and download totals and the latest transfer outcome in the authorized device list. The server verifies each manager and filters the response by role.
+- Store one aggregate per active device with fixed failure categories. Revoking a grant clears its aggregate. No per-file download history or additional background process.
+- Count new attachments once on commit, including packed files. Count completed server responses for downloads. Confirm the saved feed cursor on the next index request.
+- Upgrade the private service first. Keep the existing database, device grants, server profile and group policy. Older clients continue working and totals start after the service upgrade.
+
 ## 0.15.1 · Faster small-file uploads
 
 - Wake automatic metadata waits after Zotero finishes syncing. Keep transport backoff, retry policy and per-item checks intact.

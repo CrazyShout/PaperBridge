@@ -1,3 +1,4 @@
+import { usageView } from './usage.ts';
 import { parsePolicy, policyModes } from './policy.ts';
 import { GateError } from '../../shared/model.ts';
 import { names, roles, validForm, type Contact, type Role, type Application } from './applications.ts';
@@ -172,7 +173,7 @@ export function requestForm(
     el(
       body,
       'p',
-      '请确认上方服务来自群组管理员。提交后，管理员会看到你的姓名、邮箱、Zotero 账号编号和申请身份。审批前请私下发送设备核对码。',
+      '请确认服务来自本组管理员。管理员可见姓名、邮箱、账号编号和申请身份。授权后可查看设备连接、索引进度和传输汇总，不记录阅读明细。核对码请私发管理员。',
       'font-size:13px;color:#536782;margin:15px 0 16px;',
     );
     const buttons = ui.row(body);
@@ -318,7 +319,22 @@ export async function managePanel(
     #paperbridge-panel .pb-admin .pb-empty {display:grid;justify-items:center;text-align:center;gap:8px;padding:46px 0 52px}
     #paperbridge-panel .pb-admin .pb-empty strong {font-size:17px;line-height:24px}
     #paperbridge-panel .pb-admin .pb-warning:not(:empty) {position:sticky;bottom:0;background:#fff3eb;color:#923710;padding:12px var(--gutter);font-size:13px;line-height:20px}
+    #paperbridge-panel .pb-admin .pb-metrics {margin:16px 0 0;padding:14px 16px;display:grid;
+      grid-template-columns:1.2fr 1.2fr 1fr 1fr;gap:14px;background:#f5f8fc;border-radius:7px;
+      font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+    #paperbridge-panel .pb-admin .pb-metric {display:grid;align-content:start;gap:3px;color:var(--sub);font-size:12px;line-height:18px}
+    #paperbridge-panel .pb-admin .pb-value {font-size:16px;line-height:23px;font-weight:650;color:var(--ink)}
+    #paperbridge-panel .pb-admin .pb-live {color:#006b50}
+    #paperbridge-panel .pb-admin .pb-metric:first-child .pb-value::before {content:"";display:inline-block;
+      width:7px;height:7px;margin:0 7px 2px 0;border-radius:50%;background:#8a96a7}
+    #paperbridge-panel .pb-admin .pb-metric:first-child .pb-live::before {background:currentColor}
+    #paperbridge-panel .pb-admin .pb-result {grid-column:1/-1;border-top:1px solid #dce5ef;
+      padding-top:10px;color:var(--sub);font-size:12px;line-height:18px}
+    #paperbridge-panel .pb-admin .pb-failed {color:#9a3412}
+    #paperbridge-panel .pb-admin .pb-note {color:var(--sub);font-size:12px;line-height:19px;
+      border-top:1px solid var(--line);padding:12px 0 10px;overflow-wrap:anywhere}
     @container (max-width: 570px) {
+      #paperbridge-panel .pb-admin .pb-metrics {grid-template-columns:1fr 1fr;padding:12px;gap:12px}
       #paperbridge-panel .pb-admin .pb-header {flex-wrap:wrap;gap:5px 9px;padding:15px 16px 12px}
       #paperbridge-panel .pb-admin .pb-meta {order:4;width:100%;margin:4px 0 0}
       #paperbridge-panel .pb-admin .pb-close {margin-left:auto}
@@ -391,7 +407,14 @@ export async function managePanel(
         !['owner', 'admin'].includes(list.role)
       )
         throw new GateError('invalid_metadata');
-      const all = list.items;
+      const all = [...list.items];
+      if (list.stats?.version === 1 && list.role === 'owner' && Array.isArray(list.legacy)) {
+        for (const d of list.legacy.slice(0,128)) {
+          if (!d || !['member','reader'].includes(d.role) || !/^[1-9][0-9]{0,14}$/.test(d.userId)) continue;
+          all.push({id:d.id, userId:d.userId, name:'邀请设备', email:'早期邀请 · 由部署人员管理',
+            legacy:true, requested:d.role, role:d.role, status:'approved', usage:d.usage});
+        }
+      }
       body.replaceChildren();
       meta.replaceChildren();
       block(meta, 'id', '群组 ' + list.groupId);
@@ -522,10 +545,28 @@ export async function managePanel(
         const stamp = block(identity, 'stamp');
         block(stamp, 'id', 'Zotero ID ' + d.userId);
         block(stamp, 'id', '设备 ' + d.id.slice(0, 8));
-        block(stamp, 'id', new Date(d.created).toLocaleString('zh-CN', {
+        if (!d.legacy) block(stamp, 'id', new Date(d.created).toLocaleString('zh-CN', {
           year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
         }));
         block(head, 'role', (pending ? '申请' : '已授予') + ' · ' + names[role]);
+        if (!pending && list.stats?.version === 1) {
+          const view = usageView(list.stats,d.usage);
+          if (!view || view.empty) {
+            block(card,'hint',view ? '尚未收到设备活动，等待下次连接。' : '设备统计暂不可用。').style.marginTop = '12px';
+          } else {
+            const metrics = block(card,'metrics');
+            for (const [index, [label,value,detail]] of view.cells.entries()) {
+              const cell = block(metrics,'metric');
+              block(cell,'label',label);
+              const main = block(cell,'value',value);
+              if (index === 0 && view.online) main.classList.add('pb-live');
+              block(cell,'detail',detail);
+            }
+            const outcome = block(metrics,'result','最近传输　' + view.result);
+            if (view.failed) outcome.classList.add('pb-failed');
+          }
+        }
+        if (d.legacy) continue;
         if (d.self || (d.ownerOnly && list.role !== 'owner')) {
           block(card, 'hint', d.self ? '本人设备，不能自行审批或撤销。' : '需要主管理员处理。').style.marginTop = '12px';
           continue;
@@ -586,6 +627,12 @@ export async function managePanel(
         }
         action(actions, pending ? '拒绝' : '撤销权限', () => void decide(pending ? 'reject' : 'revoke'), 'danger');
         if (pending) action(actions, '通过', () => void decide('approve'), 'primary');
+      }
+      if (tab === 'approved' && items.length) {
+        const note = list.stats?.version === 1
+          ? '在线表示近 5 分钟有活动，点刷新查看最新状态。索引显示设备确认的进度和最近检查时间。流量按成功传输的附件大小累计，下载以服务端发送完成为准。统计从服务升级后开始，不记录阅读明细。'
+          : '升级到 0.16.0 或更高版本的服务后可查看设备统计。';
+        block(content,'note',note + (list.legacyMore ? ' 早期邀请仅展示前 128 台设备。' : ''));
       }
     } catch (e) {
       if (ok()) {

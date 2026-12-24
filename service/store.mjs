@@ -1,3 +1,4 @@
+import { usageSchema } from './usage.mjs';
 import { policySchema } from './policy.mjs';
 import { membershipSchema } from './membership.mjs';
 import { leaseSchema } from './sponsor.mjs';
@@ -112,6 +113,7 @@ export class Store {
       schema(db);
       membershipSchema(db);
       policySchema(db);
+      usageSchema(db);
       return new Store(db, key, lock, lockPath);
     } catch (e) {
       key?.fill(0);
@@ -273,7 +275,7 @@ export class Store {
   state(id, state) {
     this.db.prepare("UPDATE operations SET state=? WHERE id=? AND state!='committed'").run(state, id);
   }
-  commit(id, identity, manifest, object) {
+  commit(id, identity, manifest, object, usage) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const existing = this.manifest(identity);
@@ -291,6 +293,7 @@ export class Store {
       this.db
         .prepare("UPDATE operations SET state='committed',manifest=? WHERE id=?")
         .run(JSON.stringify(result), id);
+      usage?.uploaded(existing ? 0 : 1, existing ? 0 : result.sizeBytes);
       this.db.exec('COMMIT');
       return result;
     } catch (e) {

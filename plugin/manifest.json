@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "PaperBridge",
-  "version": "0.15.1",
+  "version": "0.16.0",
   "description": "Share new attachments in a selected Zotero group with administrator-managed uploads and on-demand downloads.",
   "author": "PaperBridge contributors",
   "applications": {

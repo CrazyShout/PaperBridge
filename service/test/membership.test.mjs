@@ -422,3 +422,126 @@ test('switching off during readback blocks commit, stale and queued PUTs while m
   assert.deepEqual(await put('TEST1237', null, Buffer.alloc(1048577)), { code: 413, result: 'policy_size' });
   assert.deepEqual(await put('TEST1238', null), { code: 200, result: 'ready' });
 });
+
+const statsHeaders = {'X-PaperBridge-Stats':'1'};
+test('device summaries are scoped to approved rows, web contacts and tokens never enter counters',async t=>{
+  const f=await fixture(t);
+  const a=f.client(), manager=f.client('9','admin'), pending=f.client('10');
+  for(const d of [a,manager,pending]) await d.apply();
+  for(const d of [a,manager]) await d.decide();
+  const view=(token=f.admin,status=200)=>f.http('manage',token,{action:'list'},status,statsHeaders);
+  const user=(v)=>v.items.find(row=>row.id===a.requestId);
+  assert.equal(user(await view()).usage,null);
+  await view(a.token,403);
+  const session=await f.http('session',a.token);
+  assert.equal(session.deviceStats,1);
+  assert(!session.stats && !session.usage);
+  const root=await view(), sub=await view(manager.token);
+  assert.equal(root.legacy.length,1);
+  assert.equal(root.legacy[0].role,'member');
+  assert.equal(sub.legacy.length,0);
+  assert(!sub.items.some(r=>r.id===manager.requestId));
+  assert(!('usage' in root.items.find(d=>d.id===pending.requestId)));
+  assert(user(sub).usage.seen>0 && !user(sub).usage.checked);
+  assert.equal(user(root).usage.downloads,0);
+  const legacy=await f.manage(f.admin,{action:'list'});
+  assert(!legacy.stats && !legacy.legacy && !('usage' in user(legacy)));
+  const raw=JSON.stringify(f.db.prepare('SELECT * FROM device_usage').all());
+  for(const s of [a.token,a.input.email,a.input.device,a.receipt,a.input.name,a.input.bearerHash])
+    assert(!raw.includes(s));
+  await a.decide('revoke');
+  assert(!user(await view()));
+  assert(!f.db.prepare('SELECT 1 FROM device_usage WHERE device_id=?').get(a.requestId));
+  await f.http('session',a.token,undefined,401);
+});
+
+test('cursor progress uses confirmed requests and group counts, not a sent page or a global sequence',async t=>{
+  const f=await fixture(t), a=f.client();
+  await a.apply();await a.decide();
+  const grant=f.authority.inspect.bind(f.authority);
+  f.authority.inspect=async (...args)=>({...await grant(...args.slice(0,5),{...args[5],batch:[]}),visible:new Set()});
+  const changes=since=>f.http('groups/123/changes?since='+since,a.token);
+  const summary=async()=> (await f.http('manage',f.admin,{action:'list'},200,statsHeaders)).items[0].usage;
+  const page=await changes('0');
+  assert.equal((await summary()).indexed,0);
+  const insert=f.db.prepare('INSERT INTO publications(group_id,identity) VALUES (?,?)');
+  insert.run('456','456/DOC00001');
+  insert.run('123','123/DOC00002');
+  await changes(page.cursor.split('.')[0]+'.2');
+  assert.equal((await summary()).indexed,1);
+  await changes(page.cursor.split('.')[0]+'.999999');
+  assert.equal((await summary()).indexed,1);
+  await changes('0');
+  assert.equal((await summary()).indexed,0);
+  assert.equal((await summary()).lastAt,null);
+});
+
+test('single publication is counted exactly once; failed and successful downloads stay separate',async t=>{
+  const data=Buffer.from('%PDF-1.7\nprivate\n%%EOF');
+  const f=await fixture(t,{async ensure(){},async read(){return data;}});
+  const a=f.client();
+  await a.apply();await a.decide();
+  const old=f.authority.inspect.bind(f.authority);
+  f.authority.inspect=async(...args)=>args[2]?{
+    userId:'8',write:true,metadata:{key:args[2],version:1,parentItemKey:null,hasOfficialFile:false},
+  }:old(...args);
+  const call=(method,op=randomUUID())=>fetch('http://127.0.0.1:'+f.port+'/v1/groups/123/items/TEST1234'+(method==='GET'?'/content':''),{
+    method,headers:{Authorization:'Bearer '+a.token,'X-Operation-ID':op,
+      'X-Content-SHA256':sha(data),'Content-Type':'application/pdf'},body:method==='GET'?undefined:data});
+  const see=()=>f.db.prepare('SELECT * FROM device_usage WHERE device_id=?').get(a.requestId);
+  const op=randomUUID();
+  assert.equal((await call('GET')).status,404);
+  assert.equal(see().result,'missing');
+  assert.equal(see().downloads,0);
+  for (const id of [op,op,randomUUID()]) assert.equal((await call('PUT',id)).status,200);
+  assert.equal(see().uploads,1);
+  assert.equal(see().up_bytes,data.length);
+  assert.equal(see().result,'unchanged');
+  assert.deepEqual(Buffer.from(await (await call('GET')).arrayBuffer()),data);
+  assert.equal(see().downloads,1);
+  assert.equal(see().down_bytes,data.length);
+  assert.equal(see().result,'ok');
+  assert.equal(see().direction,'down');
+  assert(!JSON.stringify(see()).includes('TEST1234'));
+  await f.restart();
+  const summary=(await f.http('manage',f.admin,{action:'list'},200,statsHeaders)).items[0].usage;
+  assert.equal(summary.uploads,1);
+  assert.equal(summary.downloads,1);
+});
+
+
+test('a disconnected reader cannot count a completed download or recreate revoked statistics',async t=>{
+  const entered=Promise.withResolvers(), release=Promise.withResolvers();
+  const data=Buffer.from('%PDF-1.7\nstream\n%%EOF');
+  let reading=false;
+  const f=await fixture(t,{async ensure(){},async read(){
+    if(reading){entered.resolve();await release.promise;}
+    return data;
+  }});
+  const a=f.client();
+  await a.apply();await a.decide();
+  const old=f.authority.inspect.bind(f.authority);
+  f.authority.inspect=async(...args)=>args[2]?{
+    userId:'8',write:true,metadata:{key:args[2],version:1,parentItemKey:null,hasOfficialFile:false},
+  }:old(...args);
+  const url='http://127.0.0.1:'+f.port+'/v1/groups/123/items/TEST1234';
+  const headers={Authorization:'Bearer '+a.token};
+  const res=await fetch(url,{method:'PUT',headers:{...headers,
+    'X-Content-SHA256':sha(data),'X-Operation-ID':randomUUID(),'Content-Type':'application/pdf'},body:data});
+  assert.equal(res.status,200);
+  const get=()=>f.db.prepare('SELECT * FROM device_usage WHERE device_id=?').get(a.requestId);
+  const controller=new AbortController();
+  reading=true;
+  const download=fetch(url+'/content',{headers,signal:controller.signal});
+  try {
+    await Promise.race([entered.promise,download.then(()=>assert.fail('read not reached'))]);
+    controller.abort();
+    await assert.rejects(download,/abort/i);
+    for(let i=0;i<100&&get()?.result!=='interrupted';i++)await new Promise(r=>setTimeout(r,10));
+    assert.equal(get().result,'interrupted');
+    assert.equal(get().downloads,0);
+    await a.decide('revoke');
+  } finally {release.resolve();}
+  await new Promise(r=>setTimeout(r,20));
+  assert.equal(get(),undefined);
+});

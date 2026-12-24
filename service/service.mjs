@@ -1,3 +1,4 @@
+import { deviceUsage } from './usage.mjs';
 import { fetchEntry, parsePack, publishPack } from './pack.mjs';
 import { authorizePolicy } from './policy.mjs';
 import { membershipHandler, sessionMembership } from './membership.mjs';
@@ -286,6 +287,7 @@ export async function startService(config, injected = {}) {
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify(value));
     };
+    let usage, direction;
     try {
       const address = server.address();
       if (!address || closing) throw fail(503, 'service_busy');
@@ -331,6 +333,7 @@ export async function startService(config, injected = {}) {
       const subject = session.issuer ? { issuer: session.issuer, recipient: session.userId } : {};
       if (config.memberPort && req.headers.host === '127.0.0.1:' + config.memberPort && !session.issuer)
         throw fail(403, 'device_required');
+      usage = deviceUsage(store.db, config, session);
       if (req.method === 'GET' && req.url === '/v1/session') {
         const groups = [];
         for (const group of session.groups) {
@@ -346,7 +349,9 @@ export async function startService(config, injected = {}) {
         if (live.owner !== session.owner || live.userId !== session.userId || live.key !== session.key)
           throw fail(401,'needs_auth');
         const membershipInfo = sessionMembership(store,config,live);
+        usage?.connected();
         json({
+          ...(membershipInfo ? { deviceStats: 1 } : {}),
           ...(membershipInfo ? {membership: membershipInfo} : {}),
           schemaVersion: 1,
           userId: session.userId,
@@ -365,9 +370,10 @@ export async function startService(config, injected = {}) {
       const packed = /^\/v1\/groups\/([1-9][0-9]{0,14})\/packs$/.exec(req.url);
       if (packed) {
         if (!packCapable || req.method !== 'PUT') throw fail(405, 'method_not_allowed');
+        direction = 'up';
         const pack = parsePack(req, config, packed[1], session);
         const result = await enqueueWrite(req, () => publishPack(req, pack, {
-          config, store, authority, backend, spool, cache, session, token,
+          config, store, authority, backend, spool, cache, session, token, usage,
         }));
         json(result);
         return;
@@ -411,6 +417,16 @@ export async function startService(config, injected = {}) {
           const entries = items.filter((m) => allowed.visible?.has(m.attachmentKey) &&
             (m.mimeType === 'application/pdf' || req.headers['x-paperbridge-formats'] === '2'));
           if (items.length && !allowed.visible) throw fail(503, 'invalid_metadata');
+          // The incoming cursor acknowledges the *previous* durable page. A response
+          // may never reach the device, and filtered entries still advance the feed.
+          if (usage) {
+            const [tag, n] = since.split('.');
+            const pos = Number(n);
+            if (since === '0' || tag !== page.cursor.split('.')[0]) usage.index(0);
+            else if (Number.isSafeInteger(pos) && store.db.prepare(
+              'SELECT coalesce(max(seq),0) >= ? AS valid FROM publications WHERE group_id=?'
+            ).get(pos,group).valid) usage.index(pos);
+          }
           json({
             schemaVersion: 1,
             storageNamespace: config.storageNamespace,
@@ -432,6 +448,22 @@ export async function startService(config, injected = {}) {
       const identity = groupId + '/' + attachmentKey;
       if (!session.groups.includes(groupId) || !config.groups.includes(groupId))
         throw fail(403, 'permission_denied');
+      if (req.method === 'PUT' && !content) direction = 'up';
+      if (req.method === 'GET' && content === '/content') direction = 'down';
+      if (direction === 'down' && usage) {
+        // Finish covers cache hits, queued handoffs, range, stream and buffered
+        // responses. A socket close without finish must not count payload bytes.
+        let complete = false;
+        res.once('finish', () => {
+          complete = true;
+          const bytes = Number(res.getHeader('Content-Length'));
+          if (res.statusCode === 200 && Number.isSafeInteger(bytes) && bytes > 0)
+            usage.downloaded(bytes);
+        });
+        res.once('close', () => {
+          if (!complete && direction) usage.failed('down', {code:'ERR_STREAM_PREMATURE_CLOSE'});
+        });
+      }
       const metadata = req.method === 'PUT' ? validateMetadata(req, config) : null;
       const checkSession = (write) => {
         const current = store.session(token);
@@ -699,7 +731,7 @@ export async function startService(config, injected = {}) {
           await authorize(true, metadata.parent, { includeMetadata: true });
           checkSession(true);
           store.stage(metadata.op, binding, identity, object);
-          return store.commit(metadata.op, identity, manifest, existing.object);
+          return store.commit(metadata.op, identity, manifest, existing.object, usage);
         }
         if (!staged) throw fail(500, 'incomplete_state');
         const op = store.stage(metadata.op, binding, identity, object);
@@ -745,7 +777,7 @@ export async function startService(config, injected = {}) {
           store.state(metadata.op, 'verified');
           await authorize(true, metadata.parent, { includeMetadata: true });
           checkSession(true);
-          const committed = store.commit(metadata.op, identity, manifest, op.object);
+          const committed = store.commit(metadata.op, identity, manifest, op.object, usage);
           if (candidate) {
             await cache.remember({ object: op.object, manifest: committed }, candidate);
             candidate = undefined;
@@ -763,6 +795,10 @@ export async function startService(config, injected = {}) {
       };
       json(await enqueueWrite(req, perform));
     } catch (e) {
+      if (direction) {
+        usage?.failed(direction, e);
+        direction = undefined;
+      }
       req.resume();
       if (!res.headersSent) {
         res.statusCode = Number.isInteger(e.status) && e.status >= 400 && e.status < 600 ? e.status : 500;

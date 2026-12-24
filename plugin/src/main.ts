@@ -920,9 +920,16 @@ export class Controller {
         }
         const keys = Object.keys(hints);
         for(const key of keys.slice(0, Math.max(0, keys.length - (this.config.daily ? 2048 : 512)))) delete hints[key];
+        const previous = this.state.publicationCursors;
         this.state.hints = hints;
-        this.state.publicationCursors = {...this.state.publicationCursors, [scope]: page.cursor};
-        await this.save();
+        this.state.publicationCursors = {...previous, [scope]: page.cursor};
+        try {
+          await this.save();
+        } catch (e) {
+          // Never acknowledge a watermark after local persistence failed.
+          this.state.publicationCursors = previous;
+          throw e;
+        }
       }
       this.indexAdded += page.entries.length;
       this.indexMessage = '附件索引 · 本次收到 ' + this.indexAdded + ' 条 · ' + (page.more ? '正在更新' : '已检查') + ' · 打开时下载';
@@ -930,7 +937,11 @@ export class Controller {
         this.indexGroup = (this.indexGroup + 1) % groups.length;
         this.indexAdded = 0;
       }
-      if (page.more || this.indexGroup) this.indexAt = Date.now() + 2500;
+      // Acknowledge the final saved page on the next normal feed request.
+      // Empty, unchanged pages keep the two-minute idle interval.
+      if (page.more || this.indexGroup ||
+          (page.cursor !== since && this.config.daily && this.transport.session?.deviceStats))
+        this.indexAt = Date.now() + 2500;
     } catch (e: any) {
       // A failed background check must not stop existing transfers or cached opens.
       this.indexMessage = '附件索引 · ' + describeError(e instanceof GateError ? e.code : 'transport_failed');

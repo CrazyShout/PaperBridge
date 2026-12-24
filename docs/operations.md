@@ -187,3 +187,11 @@ node service/cli.mjs restore "$config" "$private/archive-001" "$private/restored
 ## Legacy official attachments
 
 Gather SHA-256 values from all original copies privately. Resolve conflicting bytes explicitly before publication. Configure the same `standardHashes` mapping in the service configuration and the intended source profile while stopped. Keys use `GROUP_ID/ATTACHMENT_KEY` and values are 64 lowercase hex digits. Legacy client-only bare keys are read for single-group profiles only. Service baselines always require the group ID. Test one attachment before adapting more. Never reset an existing manifest to replace the original.
+
+## Device summaries in 0.16
+
+Back up the private database, service and configuration. Stop writes and use an offline backup before replacing the service. Keep existing device bindings and policy. The service creates a single SQLite aggregate row per active device on first activity. Existing clients keep working. Install the new XPI to see the summary. The private management list only includes it on explicit request after live authorization. Only the owner can inspect legacy invitations, which remain operator-managed.
+
+Inform members about these aggregates before onboarding them. Timestamps and counter deltas may reveal activity. Keep access logs off on application routes, keep provider logs private and restrict database backups. A revocation clears the current aggregate. Backups follow your own retention policy. The publication ledger still contains the immutable objects and operation bindings needed for authorization, verification and retries.
+
+Online means activity in the prior five minutes as of the last refresh. The next index request acknowledges the previous local cursor. Progress counts processed publications including filtered records. It is independent of downloaded file count. Downloads measure complete service responses, including repeat deliveries. Uploads measure new commits and exclude replays. Both byte totals exclude packaging and transport overhead. A local write failure or offline client may be invisible to the service. Advisory totals are unsuitable for billing.
