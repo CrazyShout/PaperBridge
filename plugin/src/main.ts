@@ -213,6 +213,23 @@ export class Controller {
       {
         notify: (event: string, type: string, ids: number[], data?: any) => {
           if (!this.running || this.restartRequired) return;
+          // Zotero's finish event can have an empty library list, even on success.
+          // Wake only local metadata polls. The queue still checks the actual
+          // item's synced flag, version, account and current server policy.
+          if (type === 'sync') {
+            if (event !== 'finish' || !this.config.daily || !this.sameAccount() ||
+                this.state.paused || this.state.isolationFault) return;
+            let waiting = false;
+            for (const t of this.activeTasks()) {
+              if (t.auto && t.kind === 'upload' && t.state === 'waiting_metadata' &&
+                  t.error === 'waiting_metadata' && !t.snapshot && !t.pack) {
+                t.nextAttemptAt = 0;
+                waiting = true;
+              }
+            }
+            if (waiting) this.wakeQueue(100);
+            return;
+          }
           if(this.config.daily && type==='item' && event==='add' && Array.isArray(ids))
             return this.localAdds(ids,data);
           // A refresh or a changed annotation never needs a full group scan.
@@ -244,7 +261,7 @@ export class Controller {
           }
         },
       },
-      ['item', 'group'],
+      this.config.daily ? ['item', 'group', 'sync'] : ['item', 'group'],
       'paperbridge',
     );
     if (this.config.daily) this.stopUpdateWatch = watchHostUpdates(this.h);

@@ -1,5 +1,5 @@
 import { request } from 'node:http';
-import { fail } from './common.mjs';
+import { fail, uuid } from './common.mjs';
 import { verifyStream } from './spool.mjs';
 
 // The provider may ignore Range. Stream only the requested extent into the
@@ -19,9 +19,11 @@ export async function readSlice(extent, expected, context, file) {
   const { cloud, total, offset } = extent;
   const size = expected.sizeBytes;
   const end = offset + size - 1;
+  const leaf = cloud.split('/').at(-1);
   if (!Number.isSafeInteger(size) || !Number.isSafeInteger(offset) || !Number.isSafeInteger(total) ||
       offset < 8 || size < 8 || size > Math.min(this.maxBytes, 1048576) ||
-      total > 2097160 || end >= total || !cloud.endsWith('/pack.bin')) throw fail(503, 'object_corrupt');
+      total > 2097160 || end >= total ||
+      !(leaf === 'pack.bin' || (leaf.endsWith('.bin') && uuid.test(leaf.slice(0, -4))))) throw fail(503, 'object_corrupt');
   const url = await this.signedProxy(cloud, context);
   let response;
   try {

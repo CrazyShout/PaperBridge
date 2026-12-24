@@ -24,15 +24,16 @@ export class OpenListBackend {
   validate(object) {
     if (typeof object !== 'string') throw fail(400, 'unsafe_cloud_path');
     const parts = object.split('/');
+    const bucket = parts.length === 6 && parts[4].startsWith('packs-') && uuid.test(parts[4].slice(6)) &&
+      parts[5].endsWith('.bin') && uuid.test(parts[5].slice(0, -4));
+    const legacy = parts.length === 7 && /^[A-Z0-9]{8}$/.test(parts[4]) && uuid.test(parts[5]) &&
+      ['op.pdf', 'op.bin', 'pack.bin'].includes(parts[6]);
     if (
-      parts.length !== 7 ||
+      (!bucket && !legacy) ||
       parts[0] !== '' ||
       parts[1] !== this.mount ||
       parts[2] !== this.namespace ||
-      !/^[1-9][0-9]{0,14}$/.test(parts[3]) ||
-      !/^[A-Z0-9]{8}$/.test(parts[4]) ||
-      !uuid.test(parts[5]) ||
-      !['op.pdf', 'op.bin', 'pack.bin'].includes(parts[6])
+      !/^[1-9][0-9]{0,14}$/.test(parts[3])
     )
       throw fail(400, 'unsafe_cloud_path');
     return parts;
@@ -170,20 +171,38 @@ export class OpenListBackend {
   }
   // The service has already verified the private staged snapshot from disk.
   async putSnapshot(object, file, expected, context = {}, firstAttempt = false) {
-    this.validate(object);
+    const parts = this.validate(object);
     if (expected.sizeBytes > this.maxBytes) throw fail(413, 'invalid_size');
-    await this.prepare(object, context);
-    // An immutable operation directory normally starts empty. A complete,
-    // refreshed empty listing proves absence without a failed GET followed
-    // by the same listing. Replays still look up the exact object first.
-    if (firstAttempt === true) {
-      const parent = object.slice(0, object.lastIndexOf('/'));
-      const entries = await this.listing(parent, context, true);
-      if (entries.length) {
-        if (await this.locate(object, context)) return;
+    if (parts.length === 6) {
+      // Only the most recent directory is remembered. Always establish
+      // absence with a complete refreshed listing, including after restart.
+      const parent = parts.slice(0, -1).join('/');
+      if (this.lastBucket !== parent) await this.prepare(object, context);
+      let entries;
+      try {
+        entries = await this.listing(parent, context, true);
+        this.lastBucket = parent;
+      } catch (e) {
+        this.lastBucket = undefined;
+        throw e;
+      }
+      if (entries.some(x => typeof x?.name !== 'string' || !x.name)) throw fail(503, 'cloud_ambiguous');
+      const existing = entries.filter(x => x.name.toLowerCase() === parts[5]);
+      if (existing.length) {
+        if (existing.length === 1 && existing[0].name === parts[5] && existing[0].is_dir === false) return;
         throw fail(503, 'cloud_ambiguous');
       }
-    } else if (await this.locate(object, context)) return;
+    } else {
+      await this.prepare(object, context);
+      if (firstAttempt === true) {
+        const parent = object.slice(0, object.lastIndexOf('/'));
+        const entries = await this.listing(parent, context, true);
+        if (entries.length) {
+          if (await this.locate(object, context)) return;
+          throw fail(503, 'cloud_ambiguous');
+        }
+      } else if (await this.locate(object, context)) return;
+    }
     const source = createReadStream(file);
     try {
       await this.putBody(object, source, expected.sizeBytes, context);

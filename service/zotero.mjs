@@ -85,6 +85,15 @@ export class ZoteroAuthority {
   }
   async inspect(key, group, item, write, parent = undefined, context = {}) {
     if (!this.groups.includes(group)) throw fail(403, 'permission_denied');
+    const keys = context.packKeys;
+    const path = '/groups/' + group;
+    let detail = item ? path + '/items/' + item : null;
+    if (keys !== undefined) {
+      if (item || !write || !context.fresh || !Array.isArray(keys) || keys.length < 2 || keys.length > 8 ||
+          keys.some(k => typeof k !== 'string' || !/^[A-Z0-9]{8}$/.test(k)) || new Set(keys).size !== keys.length)
+        throw fail(400, 'invalid_pack');
+      detail = path + '/items?itemKey=' + keys.join(',') + '&limit=24';
+    }
     const prefix = sha(key) + ':' + (context.recipient ? context.issuer + '/' + context.recipient + ':' : '');
     const cacheKey = prefix + group + ':' + (item || '') + ':' + String(parent);
     const cached = this.cache.get(cacheKey);
@@ -109,14 +118,13 @@ export class ZoteroAuthority {
       // File transfers revalidate key, group and item against the same
       // official origin. Overlap independent lookups only with three free
       // slots. No file or grant is released until all three are validated.
-      const canOverlap = !!item && (!write || context.includeMetadata);
+      const canOverlap = !!keys || (!!item && (!write || context.includeMetadata));
       const parallelCheck = canOverlap && this.inFlight <= 1 &&
         (context.includeMetadata || context.fresh || context.boundRead);
-      const path = '/groups/' + group;
       let current, response, itemResponse;
       if (parallelCheck) {
         const reads = await Promise.allSettled(
-          ['/keys/current', path, path + '/items/' + item].map((p) => this.json(key, p, context)),
+          ['/keys/current', path, detail].map((p) => this.json(key, p, context)),
         );
         for (const r of reads) if (r.status === 'rejected') throw r.reason;
         [current, response, itemResponse] = reads.map((r) => r.value);
@@ -135,7 +143,7 @@ export class ZoteroAuthority {
       if (parallel) {
         const pair = await Promise.allSettled([
           this.json(key, path, context),
-          this.json(key, path + '/items/' + item, context),
+          this.json(key, detail, context),
         ]);
         for (const result of pair) if (result.status === 'rejected') throw result.reason;
         response = pair[0].value;
@@ -163,7 +171,7 @@ export class ZoteroAuthority {
       let metadata;
       if (item) {
         const record =
-            parallel || parallelCheck ? itemResponse : await this.json(key, path + '/items/' + item, context),
+            parallel || parallelCheck ? itemResponse : await this.json(key, detail, context),
           d = record.data;
         if (
           !d ||
@@ -182,12 +190,8 @@ export class ZoteroAuthority {
         };
       }
       const value = { userId, write: canWrite };
-      if (context.packKeys) {
-        const keys = context.packKeys;
-        if (item || !write || !context.fresh || !Array.isArray(keys) || keys.length < 2 || keys.length > 8 ||
-            keys.some(k => !/^[A-Z0-9]{8}$/.test(k)) || new Set(keys).size !== keys.length)
-          throw fail(400, 'invalid_pack');
-        const records = await this.json(key, path + '/items?itemKey=' + keys.join(',') + '&limit=24', context);
+      if (keys) {
+        const records = parallel || parallelCheck ? itemResponse : await this.json(key, detail, context);
         if (!Array.isArray(records) || records.length !== keys.length) throw fail(409, 'pack_split');
         value.packMetadata = new Map();
         for (const record of records) {

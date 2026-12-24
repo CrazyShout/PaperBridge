@@ -1686,3 +1686,41 @@ test('staggered metadata waits coalesce after sync without shortening server bac
   assert.equal(f.sends(),0);
   await f.c.stop();
 });
+
+test('sync finish wakes only automatic metadata waits, including an empty library list', async () => {
+  const f = await packedDevice(3);
+  const [a, b, busy] = Object.values(f.c.state.tasks);
+  const later = Date.now() + 8000;
+  for (const task of [a, b, busy]) task.nextAttemptAt = later;
+  busy.state = 'retry_wait';
+  busy.error = 'authorization_backoff';
+  await f.notify('start', 'sync', []);
+  assert.equal(a.nextAttemptAt, later);
+  await f.notify('finish', 'sync', []);
+  assert.equal(a.nextAttemptAt, 0);
+  assert.equal(b.nextAttemptAt, 0);
+  await f.run();
+  assert.deepEqual(f.packs, [[a.operationId, b.operationId]]);
+  assert.equal(busy.nextAttemptAt, later);
+  assert.equal(busy.state, 'retry_wait');
+  assert.equal(f.sends(), 0);
+  await f.c.stop();
+});
+
+test('a sync notification alone cannot publish an unsynced item or a paused job', async () => {
+  const f = await newDevice();
+  await f.add();
+  await f.run();
+  const [task] = Object.values(f.c.state.tasks);
+  await f.notify('finish', 'sync', [1]);
+  await f.run();
+  assert.equal(f.sends(), 0);
+  assert.equal(task.state, 'waiting_metadata');
+  const deadline = task.nextAttemptAt;
+  f.c.state.paused = true;
+  f.sync();
+  await f.notify('finish', 'sync', []);
+  assert.equal(task.nextAttemptAt, deadline);
+  assert.equal(f.sends(), 0);
+  await f.c.stop();
+});

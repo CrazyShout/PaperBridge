@@ -26,22 +26,31 @@ const secret = () => randomBytes(32).toString('hex');
 
 async function fixture(t, count = 1) {
   const dir = await mkdtemp(path.join(tmpdir(), 'pb-pack-'));
-  const state = { puts: 0, checks: 0, allowed: true };
+  const state = { names: [], puts: 0, checks: 0, allowed: true };
   const ol = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const b of req) chunks.push(b);
     const url = new URL(req.url, 'http://local');
     const json = (data) => res.end(JSON.stringify({code:200,data}));
     if (url.pathname.endsWith('/mkdir')) return json(null);
-    if (url.pathname.endsWith('/list')) return json({content:[],total:0});
+    if (url.pathname.endsWith('/list')) {
+      const { path: dir, refresh } = JSON.parse(Buffer.concat(chunks));
+      assert.equal(refresh, true);
+      const names = state.names.filter(p=>path.dirname(p)===dir);
+      return json({content:names.map(p=>({name:path.basename(p),is_dir:false})),total:names.length});
+    }
     if (url.pathname.endsWith('/get')) return json({sign:'fixture'});
     if (url.pathname.endsWith('/put')) {
+      const file = decodeURIComponent(req.headers['file-path']);
+      assert.equal(req.headers.overwrite,'false');
+      assert.ok(!state.names.includes(file));
+      state.names.push(file);
       state.puts++;
       if (state.hold) await state.hold;
       state.body = Buffer.concat(chunks);
       return json(null);
     }
-    if (url.pathname.endsWith('/pack.bin')) {
+    if (url.pathname.endsWith('/pack.bin') || (url.pathname.includes('/packs-') && url.pathname.endsWith('.bin'))) {
       if (state.revoke) state.allowed = false;
       const b = Buffer.from(state.body);
       if (state.corrupt) b[10] ^= 1;
@@ -119,6 +128,8 @@ test('one verified provider write, three independent publications, restart, rang
   assert.equal(data.entries.length,3);
   assert.ok(!JSON.stringify(data).includes('pack.bin'));
   assert.equal(f.state.checks,2);
+  assert.match(f.state.names[0], /\/packs-[0-9a-f-]{36}\/[0-9a-f-]{36}\.bin$/);
+  assert.equal(f.db.prepare("SELECT value FROM meta WHERE name='pack-bucket:123'").get().value.split(':')[1], '1');
   assert.equal(f.db.prepare('select count(*) n from publications').get().n,3);
   assert.deepEqual(auditRecords(f.db,f.config),{invalidManifests:0,invalidOperations:0});
   await f.run();
@@ -191,20 +202,28 @@ test('bounds, duplicate IDs, wrong sizes, and malformed extents fail closed',()=
   assert.throws(()=>extent('abc#pb1#FILE0001#'+randomUUID()+'#-1#10#'+sha('x'),12));
 });
 
-
-test('eight distinct device grants share the queue, and revocation rejects a queued pack', async t => {
+for (const revoke of [false,true]) test(revoke
+  ? 'eight distinct device grants share the queue, and revocation rejects a queued pack'
+  : 'eight distinct grants cross the directory limit during concurrent full-size upload', async t => {
   const f = await fixture(t, 8);
+  const bucket = randomUUID();
+  const initial = revoke ? 0 : 124;
+  if (initial) {
+    f.db.prepare('INSERT INTO meta(name,value) VALUES (?,?)').run('pack-bucket:123', bucket + ':' + initial);
+    for (let j = 0; j < initial; j++)
+      f.state.names.push('/paperbridge/unit_test_ns/123/packs-' + bucket + '/' + randomUUID() + '.bin');
+  }
   const release = Promise.withResolvers();
   f.state.hold = release.promise;
   const body = Buffer.alloc(262144, 97);
   body.write('<html>');
   const pack = Buffer.concat([Buffer.from('PBPACK1\n'), ...Array(8).fill(body)]);
+  const indexes = f.devices.map((_, i) => Array.from({length: 8}, (_,j) =>
+    ['TEST0' + i + '0' + j, 'BOOK0001', 'text/html', body.length, sha(body), randomUUID(), 1]));
   const send = (d, i) => {
-    const index = Array.from({length: 8}, (_,j) =>
-      ['TEST0' + i + '0' + j, 'BOOK0001', 'text/html', body.length, sha(body), randomUUID(), 1]);
     return f.call('packs', { method: 'PUT', body: pack, headers: {
       Authorization: 'Bearer ' + d.token, 'Content-Type': packType,
-      'X-PaperBridge-Auto': f.policy.generation, 'X-PaperBridge-Pack': JSON.stringify(index),
+      'X-PaperBridge-Auto': f.policy.generation, 'X-PaperBridge-Pack': JSON.stringify(indexes[i]),
     }});
   };
   const requests = f.devices.map(send);
@@ -213,8 +232,8 @@ test('eight distinct device grants share the queue, and revocation rejects a que
     assert.equal(f.state.puts,1);
     const first = f.db.prepare('SELECT binding FROM operations LIMIT 1').get();
     const owner = JSON.parse(first.binding).owner;
-    const blocked = f.devices.find(d => d.device !== owner);
-    f.db.prepare('UPDATE invitations SET revoked=1 WHERE id=?').run(blocked.device);
+    const blocked = revoke && f.devices.find(d => d.device !== owner);
+    if (blocked) f.db.prepare('UPDATE invitations SET revoked=1 WHERE id=?').run(blocked.device);
     release.resolve();
     const responses = await Promise.all(requests);
     for (let i=0; i<8; i++) {
@@ -230,13 +249,69 @@ test('eight distinct device grants share the queue, and revocation rejects a que
       assert.ok(data.entries.every(m => m.attachmentKey.startsWith('TEST0'+i)));
     }
     const grants = f.db.prepare('SELECT binding FROM operations').all().map(r=>JSON.parse(r.binding));
-    assert.equal(grants.length,56);
-    assert.equal(new Set(grants.map(g=>g.userId)).size,7);
+    const accepted = revoke ? 7 : 8;
+    assert.equal(grants.length,8 * accepted);
+    assert.equal(new Set(grants.map(g=>g.userId)).size,accepted);
     assert.ok(grants.every(g => g.owner === f.devices[Number(g.identity.at(-3))].device));
-    assert.equal(f.state.puts,7);
+    assert.equal(f.state.puts,accepted);
+    const directories = Map.groupBy(f.state.names, n => path.dirname(n));
+    assert.deepEqual([...directories.values()].map(group => group.length), revoke ? [7] : [128, 4]);
+    assert.equal(new Set(f.state.names).size, initial + accepted);
+    if (!revoke) {
+      const cursor = f.db.prepare("SELECT value FROM meta WHERE name='pack-bucket:123'").get().value;
+      assert.equal(cursor.split(':')[1], '4');
+      assert.notEqual(cursor.split(':')[0], bucket);
+      await f.run();
+      const replay = await Promise.all(f.devices.map(send));
+      for (const response of replay) {
+        assert.equal(response.status,200);
+        assert.equal((await response.json()).entries.length,8);
+      }
+      assert.equal(f.state.puts,8);
+      assert.equal(f.db.prepare("SELECT value FROM meta WHERE name='pack-bucket:123'").get().value,cursor);
+    }
     assert.deepEqual(auditRecords(f.db,f.config),{invalidManifests:0,invalidOperations:0});
   } finally {
     release.resolve();
     await Promise.allSettled(requests);
   }
+});
+
+test('pack bucket rotates after 128 reservations and replays never allocate again', async t => {
+  const f=await fixture(t);
+  const prior = randomUUID();
+  const counter = 'pack-bucket:123';
+  f.db.prepare('INSERT INTO meta VALUES (?,?)').run(counter,prior+':128');
+  assert.equal((await f.send()).status,200);
+  const current = () => f.db.prepare('SELECT value FROM meta WHERE name=?').get(counter).value;
+  const next = current();
+  assert.notEqual(next.split(':')[0],prior);
+  assert.equal(next.split(':')[1],'1');
+  assert.equal(f.state.names[0],'/paperbridge/unit_test_ns/123/packs-'+next.split(':')[0]+'/'+rows[0][5]+'.bin');
+  await f.run();
+  assert.equal((await f.send()).status,200);
+  assert.equal(current(),next);
+  assert.equal(f.state.puts,1);
+});
+
+test('prior pack references survive a restart, including recovery after a lost commit', async t => {
+  const f=await fixture(t);
+  f.state.corrupt=true;
+  assert.equal((await f.send()).status,503);
+  const first = rows[0];
+  const old = '/paperbridge/unit_test_ns/123/'+first[0]+'/'+first[5]+'/pack.bin';
+  f.state.names=[old];
+  for (const row of f.db.prepare('SELECT id,object FROM operations').all()) {
+    const fields = row.object.split('#');
+    fields[1]='pb1';fields[2]=first[0];
+    f.db.prepare('UPDATE operations SET object=? WHERE id=?').run(fields.join('#'),row.id);
+    assert.equal(extent(fields.join('#'),rows.find(x=>x[5]===row.id)[3]).cloud,old);
+  }
+  f.state.corrupt=false;
+  await f.run();
+  assert.equal((await f.send()).status,200);
+  assert.equal(f.state.puts,1);
+  assert.deepEqual(Buffer.from(await (await f.get()).arrayBuffer()),html);
+  assert.deepEqual(auditRecords(f.db,f.config),{invalidManifests:0,invalidOperations:0});
+  assert.equal((await f.backup()).manifests,3);
 });

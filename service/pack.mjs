@@ -13,17 +13,40 @@ const key = /^[A-Z0-9]{8}$/;
 const hash = /^[0-9a-f]{64}$/;
 const bad = () => { throw fail(500, 'invalid_manifest_record'); };
 
+// Reserve a directory slot in the same transaction as the orphan records.
+// Count *attempts*, not publications: even an interrupted PUT may have created
+// a file. The exact bucket lives in each extent and survives retries/restores.
+function reserveBucket(db, group) {
+  const key = 'pack-bucket:' + group;
+  const current = db.prepare('SELECT value FROM meta WHERE name=?').get(key);
+  let id = randomUUID(), used = 0;
+  if (current) {
+    const [previous, count, extra] = current.value.split(':');
+    if (!uuid.test(previous) || !/^[1-9][0-9]{0,2}$/.test(count) || Number(count) > 128 || extra !== undefined)
+      throw fail(500, 'invalid_operation_record');
+    if (Number(count) < 128) {
+      id = previous;
+      used = Number(count);
+    }
+  }
+  db.prepare('INSERT OR REPLACE INTO meta(name,value) VALUES (?,?)').run(key, id + ':' + (used + 1));
+  return id;
+}
+
 // The public manifest never carries offsets, sibling keys or a provider URL.
 // A private logical object keeps the usual operation path plus a bounded extent.
 export function extent(object, size) {
   if (!object.includes('#')) return null;
   const [logical, tag, first, operation, start, length, digest, extra] = object.split('#');
   const offset = Number(start), total = Number(length);
-  if (tag !== 'pb1' || extra !== undefined || !Number.isSafeInteger(size) || size < 8 || !key.test(first) || !uuid.test(operation) ||
+  if (!(tag === 'pb1' && key.test(first) || tag === 'pb2' && uuid.test(first)) || extra !== undefined ||
+      !Number.isSafeInteger(size) || size < 8 || !uuid.test(operation) ||
       !hash.test(digest) || !Number.isSafeInteger(offset) || !Number.isSafeInteger(total) ||
       String(offset) !== start || String(total) !== length || offset < 8 ||
       size > 1048576 || offset + size > total || total > packLimit + 8) bad();
-  const cloud = [...logical.split('/').slice(0, 4), first, operation, 'pack.bin'].join('/');
+  const root = logical.split('/').slice(0, 4).join('/');
+  const cloud = tag === 'pb1' ? root + '/' + first + '/' + operation + '/pack.bin'
+    : root + '/packs-' + first + '/' + operation + '.bin';
   return { logical, cloud, offset, total, digest };
 }
 
@@ -166,11 +189,16 @@ export async function publishPack(req, pack, env) {
   await authorize();
   return stage(req, spool, pack, async (name, digest) => {
     const first = parts[0];
-    const cloud = first.logical.slice(0, first.logical.lastIndexOf('/')) + '/pack.bin';
+    const previous = store.operation(first.op);
+    const reference = (p, tag, anchor) =>
+      [p.logical, tag, anchor, first.op, p.offset, sizeBytes, digest].join('#');
+    const [, tag, anchor] = previous ? previous.object.split('#') : [];
+    if (previous && !(tag === 'pb1' && anchor === first.manifest.attachmentKey ||
+                      tag === 'pb2' && uuid.test(anchor))) throw fail(409, 'pack_split');
     const expected = { sizeBytes, mimeType: packType, sha256: digest };
     let found = 0, committed = 0;
     for (const p of parts) {
-      p.object = [p.logical, 'pb1', first.manifest.attachmentKey, first.op, p.offset, sizeBytes, digest].join('#');
+      if (previous) p.object = reference(p, tag, anchor);
       const prior = store.operation(p.op);
       const live = store.manifest(p.identity);
       if (prior && (prior.binding !== p.binding || prior.identity !== p.identity || prior.object !== p.object))
@@ -188,11 +216,14 @@ export async function publishPack(req, pack, env) {
     if (committed || (found && found !== parts.length)) throw fail(409, 'pack_split');
     check();
     transaction(store.db, () => {
+      const bucket = found ? null : reserveBucket(store.db, groupId);
       for (const p of parts) {
+        if (!found) p.object = reference(p, 'pb2', bucket);
         store.stage(p.op, p.binding, p.identity, p.object);
         store.state(p.op, 'orphan');
       }
     });
+    const { cloud } = extent(first.object, first.manifest.sizeBytes);
     await backend.putSnapshot(cloud, name, expected, ctx, !found);
     await spool.readScratch(sizeBytes, async (verified) => {
       await backend.readVerified(cloud, expected, ctx, verified);

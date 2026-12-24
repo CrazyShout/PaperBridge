@@ -6,15 +6,15 @@
 
 [中文指南](docs/README.zh-CN.md) · [English setup](docs/installation.md) · [Supported builds](docs/supported-builds.md) · [Service setup](service/README.md)
 
-**0.15 小文件合并上传，附件按需取回。** 支持打包的服务可将同批小附件合成一次网盘写入，每份仍有独立索引和校验值。 管理员在「工具 → PaperBridge → 成员管理… → 群组同步设置」统一选择上传模式、文件大小上限和失败重试。组员照常将附件加入群组，题录同步后由插件上传。[组员与管理员指南](docs/membership.zh-CN.md) · [服务端配置](docs/operations.md)
+**0.15.1 小文件合并上传，附件按需取回。** Zotero 同步结束后，插件会立即检查等待题录的新增附件。 支持打包的服务可将同批小附件合成一次网盘写入，每份仍有独立索引和校验值。 管理员在「工具 → PaperBridge → 成员管理… → 群组同步设置」统一选择上传模式、文件大小上限和失败重试。组员照常将附件加入群组，题录同步后由插件上传。[组员与管理员指南](docs/membership.zh-CN.md) · [服务端配置](docs/operations.md)
 
-## 组员安装 · 0.15.0
+## 组员安装 · 0.15.1
 
-[下载 0.15.0 安装包](https://github.com/CrazyShout/PaperBridge/releases/download/v0.15.0/PaperBridge-0.15.0.xpi) · [版本说明与校验值](https://github.com/CrazyShout/PaperBridge/releases/tag/v0.15.0)
+[下载 0.15.1 安装包](https://github.com/CrazyShout/PaperBridge/releases/download/v0.15.1/PaperBridge-0.15.1.xpi) · [版本说明与校验值](https://github.com/CrazyShout/PaperBridge/releases/tag/v0.15.1)
 
-本版支持[已验证的 Zotero 10.0.11 构建](docs/supported-builds.md)。已激活设备更新后保留原有绑定，跳过第 3 步。管理员需单独升级服务并开启策略。不支持打包时沿用原有单件传输和群组策略。
+本版支持[已验证的 Zotero 10.0.11 构建](docs/supported-builds.md)。已激活设备更新后保留原有绑定，跳过第 3 步。管理员请先备份并升级服务，新目录启用后请保留支持两种目录格式的服务和恢复工具。不支持打包时沿用原有单件传输和群组策略。
 
-1. 在日常 Zotero 登录并同步到目标群组出现。Mac 和 Windows 11 x64 使用同一个 `PaperBridge-0.15.0.xpi`，需要系统 OpenSSH 客户端。先核对管理员提供的版本与校验值。
+1. 在日常 Zotero 登录并同步到目标群组出现。Mac 和 Windows 11 x64 使用同一个 `PaperBridge-0.15.1.xpi`，需要系统 OpenSSH 客户端。先核对管理员提供的版本与校验值。
 2. 打开「工具 → 插件」，点击齿轮 →「从文件安装插件…」，选择 XPI。关闭插件管理器。
 3. 从「工具 → PaperBridge → 导入服务器设置或邀请…」选择管理员提供的 `.paperbridge`。使用通用设置时，核对地址与群组，填写姓名、邮箱和申请身份，通过熟悉的私聊渠道把 Zotero 数字 ID 和设备核对码发给管理员。审批通过后插件自动核验回执。若收到的是旧版单人邀请，仅限本人设备使用。
 

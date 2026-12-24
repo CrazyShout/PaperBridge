@@ -1,5 +1,11 @@
 # PaperBridge changes
 
+## 0.15.1 · Faster small-file uploads
+
+- Wake automatic metadata waits after Zotero finishes syncing. Keep transport backoff, retry policy and per-item checks intact.
+- Overlap independent Zotero lookups for packs under the existing concurrency cap. Keep fresh checks before storage and before publication.
+- Place new packs in shared, bounded directories. Existing packs and interrupted operations retain their original locations. Upgrade the service and audit tools before writing the new layout. A 0.15.0 service cannot read `pb2` references.
+
 ## 0.15.0 · Small-file packs and member management
 
 - Automatically combine 2–8 eligible new attachments from one device and one group. Keep independent manifests, SHA-256 checks, per-item authorization and on-demand reads. Preserve individual uploads on older deployments.
