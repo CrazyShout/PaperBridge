@@ -9,6 +9,7 @@ export type Host = {
   clearTimeout: typeof clearTimeout;
   rootURI: string;
   pluginVersion?: string;
+  justInstalled?: boolean;
 };
 export type DriveConfig = {
   clientId: string;

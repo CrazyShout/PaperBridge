@@ -1,3 +1,4 @@
+import { verificationText, parseVerification } from '../plugin/src/join.ts';
 import { Application, validForm, storeReceipt, exportServer } from '../plugin/src/applications.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -551,7 +552,10 @@ test('real SQLite, service, Transport and device approval use the same protocol 
     maxBytes: 104857600,
   } as any);
   await a.submit(serverProfile(cfg), person);
-  const code = a.current!.code;
+  const message=parseVerification(verificationText(a.current!))!;
+  assert.equal(message.group,profile.groupId);
+  assert.equal(message.userId,'42');
+  const code = message.code;
   const pending = JSON.parse(f.files.get('/fixture/profile/paperbridge/request.json')!);
   const ssh = () =>
     spawnSync(
@@ -566,6 +570,7 @@ test('real SQLite, service, Transport and device approval use the same protocol 
   assert.equal(list.items.length, 1);
   assert.equal(list.items[0].email, person.email);
   const id = list.items[0].id;
+  assert.equal(message.device,id.slice(0,8));
   await admin.manage({ action: 'approve', id, code, role: 'member' });
   assert.match(ssh(), /permitopen=.*command="\/bin\/false"/);
   f.grant();

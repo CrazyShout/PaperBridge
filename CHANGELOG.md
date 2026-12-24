@@ -1,5 +1,12 @@
 # PaperBridge changes
 
+## 0.16.1 · Simpler setup
+
+- Export a single team installer from the owner device. The public package stays unconfigured.
+- Suggest local contact details, default to a member grant and require review before submission.
+- Copy the verification message in one click. Match a pasted message to the group, account and device before a separate administrator confirmation.
+- Show pending approvals from the toolbar. Group infrequent recovery commands under More.
+
 ## 0.16.0 · Private device summaries
 
 - Show recent activity, confirmed index progress, upload and download totals and the latest transfer outcome in the authorized device list. The server verifies each manager and filters the response by role.

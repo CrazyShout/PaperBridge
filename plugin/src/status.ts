@@ -16,6 +16,7 @@ const messages: Record<string, string> = {
   key_access:'设备密钥的文件权限过宽，请联系管理员。',
   sign_in_first: '请先在 Zotero 登录邀请对应的账号，同步到群组出现后再导入。',
   bad_invitation: '请选择管理员提供的 .paperbridge 服务器设置或原始邀请文件。',
+  new_package: '请选择一个尚未使用的 .xpi 文件名。',
   new_filename: '请使用新的 .paperbridge 文件名，以免覆盖已有文件。',
   bad_server: '服务器设置不受支持或包含多余字段。请向管理员索取原始配置。',
   invalid_application: '请填写姓名、有效邮箱和申请身份。',

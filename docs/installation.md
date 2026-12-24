@@ -1,11 +1,19 @@
 # Install in an existing Zotero library
 
+### Team installer from 0.16.1
+
+The owner can export a private team XPI from Tools → PaperBridge → 导出组内安装包…. After joining the Zotero group, install that single file. Check the group, service address and editable contact fields. Submit the request and privately send the copied message to the administrator. The administrator checks the sender, pastes the message into the approval panel and confirms the role. Members connect automatically after approval. Each device needs its own approval.
+
+The team XPI contains the server address and public host key. Keep it inside the group. The public build has no deployment data and retains manual import. Once bound, upgrades use the existing local binding. If the public build replaces a team installer before an application starts, import the shared profile or install a fresh team package.
+
+### Public installer
+
 With the 0.16 service, authorized managers can see recent device activity, index progress, cumulative file counts and bytes and the latest transfer outcome. The service stores one aggregate per device and clears it on revocation. No per-document reading history is collected. Existing bindings continue working.
 
 Use a [supported desktop build](supported-builds.md) on macOS or Windows 11 x64. Windows requires the OpenSSH Client optional feature. Install the same verified XPI on either platform. For [device approvals](membership.zh-CN.md), ask the [operator](operations.md) for the shared server profile. Legacy deployments can use private invitations.
 
 1. Join the group. Sign in to the usual Zotero profile and sync data until the group appears. Wait for the current sync to finish.
-2. Open Tools → Plugins → gear → Install Plugin From File… and choose the unextracted [PaperBridge 0.16.0 XPI](https://github.com/CrazyShout/PaperBridge/releases/download/v0.16.0/PaperBridge-0.16.0.xpi). Both platforms use the same XPI.
+2. Open Tools → Plugins → gear → Install Plugin From File… and choose the unextracted [PaperBridge 0.16.1 XPI](https://github.com/CrazyShout/PaperBridge/releases/download/v0.16.1/PaperBridge-0.16.1.xpi). Both platforms use the same XPI.
 3. Choose Tools → PaperBridge → 导入服务器设置或邀请… and verify the group, sender and destination. With a shared profile, enter your name, contact email and requested role. Send your numeric Zotero ID and ten-character device code to the administrator through a known private channel. Check 申请进度 or let the plugin poll while open. Each device needs approval. A legacy single-device invitation instead activates on confirmation and should be discarded after use.
 4. Use 检查服务连接 to check service access. Start Zotero normally next time. Keep your existing global sync preferences. The plugin intercepts native file transfer for the invited group while active. Other groups and the personal library retain their previous behavior.
 5. Open the PaperBridge status to check the current group policy. After approval, add an authorized stored file to the group from this desktop. Zotero syncs metadata first. In automatic mode, eligible new attachments then upload without a menu action. Double-click a paper’s attachment on the other device to fetch it. For an older attachment or manual mode, sync the record, then select the attachment or a note with embedded images and choose 发布所选附件…. Add a new attachment for a revision.
@@ -26,6 +34,6 @@ Supported services can accept 2–8 new automatic uploads in one pack. Each sour
 
 For an activated 0.12.0 daily profile, finish pending work, install the new XPI over the existing add-on once and verify the service connection. Keep the profile and existing binding. The earlier placeholder feed cannot deliver this first upgrade.
 
-Starting with 0.12.1, Zotero can periodically install compatible stable versions using the GitHub release manifest and its SHA-256 digest. This follows the native per-plugin policy. Use Tools → PaperBridge → 检查更新与兼容性… for a read-only check. To apply an update immediately use the PaperBridge details in Tools → Plugins. A network error leaves the version unconfirmed. If necessary install the [reviewed release](https://github.com/CrazyShout/PaperBridge/releases/latest) manually.
+Starting with 0.12.1, Zotero can periodically install compatible stable versions using the GitHub release manifest and its SHA-256 digest. This follows the native per-plugin policy. Once connected, use Tools → PaperBridge → 更多操作 → 检查更新与兼容性… for a read-only check. To apply an update immediately use the PaperBridge details in Tools → Plugins. A network error leaves the version unconfirmed. If necessary install the [reviewed release](https://github.com/CrazyShout/PaperBridge/releases/latest) manually.
 
 The plugin checks the running host version, platform and BuildID before attaching to libraries. An active daily binding also listens for downloaded or staged host updates. It can warn about unreviewed builds before restart, but external upgrades and disabled add-ons cannot provide that notification. If the menu disappears, pause shared edits and review the original native sync settings. Check [compatibility](supported-builds.md) before updating Zotero.

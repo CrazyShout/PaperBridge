@@ -43,7 +43,13 @@ async function startup({ rootURI }) {
     const pp = Zotero.Libraries.userLibraryID,
       before = storage.getEnabledForLibrary(pp);
     let user = 900001;
-    const z = new Proxy(Zotero, { get: (t, k) => (k === 'Users' ? { getCurrentUserID: () => user } : t[k]) });
+    let clipboard = '';
+    const z = new Proxy(Zotero, { get: (t, k) => k === 'Users' ? {
+      getCurrentUserID: () => user, getCurrentName: () => 'Test member',
+      getCurrentEmails: () => ['member@example.org'],
+    } : k === 'Utilities' ? new Proxy(t[k],{get:(v,n)=>n==='Internal'?new Proxy(v[n],{
+      get:(obj,key)=> key==='copyTextToClipboard' ? text=>{ clipboard=text; } : obj[key],
+    }):v[n]}) : t[k] });
     const h = {
       Zotero: z,
       Services,
@@ -69,6 +75,7 @@ async function startup({ rootURI }) {
     };
     const source = PathUtils.join(root, 'group.paperbridge');
     await IOUtils.writeJSON(source, server);
+    let picked = source;
     class Picker {
       init() {}
       appendFilter() {}
@@ -79,9 +86,12 @@ async function startup({ rootURI }) {
         return 1;
       }
       get file() {
-        return source;
+        return picked;
       }
     }
+    const fakeServices=new Proxy(Services,{get:(t,k)=>k==='prompt'?{
+      alert(_win,_title,text){ proofs.alert=text; },
+    }:t[k]});
     const onboardingHost = {
       ...h,
       ChromeUtils: {
@@ -90,21 +100,31 @@ async function startup({ rootURI }) {
           return ChromeUtils.importESModule(path);
         },
       },
-      Services: {
-        appinfo: Services.appinfo,
-        prompt: {
-          alert(_win, _title, text) {
-            proofs.alert = text;
-          },
-        },
-      },
+      Services: fakeServices,
     };
     const waitUntil = async (ready) => {
       for (let i = 0; i < 60 && !ready(); i++) await Zotero.Promise.delay(25);
     };
+    const checkSetup = name => {
+      const panel = find('panel').querySelector('section');
+      const original = panel.style.width;
+      for (const width of [320, 400, 474]) {
+        panel.style.width = width+'px';
+        if (panel.scrollWidth > panel.clientWidth+1) throw Error('setup-overflow-'+name);
+        for (const el of panel.querySelectorAll('button,input,select')) {
+          if (!el.getClientRects().length) continue;
+          const r=el.getBoundingClientRect();
+          if (r.height<27 || el.scrollHeight>el.clientHeight+1 ||
+            el.localName==='button' && el.scrollWidth>el.clientWidth+1) throw Error('setup-clipped-'+name+'-'+el.localName);
+        }
+      }
+      panel.style.width = original;
+      check(true, 'setup-layout-'+name);
+    };
     const first = await ZGCS.start(onboardingHost);
     check(typeof first.connect === 'function' && storage.getEnabledForLibrary === helper, 'idle-no-hooks');
     first.attachWindow(win);
+    check(find('join')?.textContent==='连接群组','generic-toolbar');
     const opening = first.connect(win);
     await waitUntil(() => find('panel'));
     const form = find('panel');
@@ -116,6 +136,11 @@ async function startup({ rootURI }) {
       form.querySelector('select').value === 'member' && form.textContent.includes('OpenList'),
       'member-default',
     );
+    check(form.querySelector('input').value==='Test member' && form.querySelector('input[type=email]').value==='member@example.org','local-prefill');
+    checkSetup('submit');
+    check(form.querySelector('select').parentElement.style.display==='none','member-simple-default');
+    [...form.querySelectorAll('button')].find(b=>b.textContent==='更改身份').click();
+    check(form.querySelector('select').parentElement.style.display==='block','optional-roles');
     const bounds = form.querySelector('section').getBoundingClientRect();
     check(bounds.width > 300 && bounds.height > 150, 'application-form-visible');
     form.querySelector('button').click();
@@ -125,6 +150,7 @@ async function startup({ rootURI }) {
       'cancel-no-binding',
     );
     await first.stop();
+    check(!find('join'),'onboarding-cleanup');
     const cfg = {
       schemaVersion: 1,
       daily: true,
@@ -195,7 +221,7 @@ async function startup({ rootURI }) {
         requested: 'admin',
         created: Date.now(),
       };
-      let items = [pending];
+      let items = [pending, {...pending,id:'33333333-3333-4333-8333-333333333333',requested:'member',name:'Second device'}];
       const decisions = [];
       const prompts = [];
       host.Services = {
@@ -236,7 +262,7 @@ async function startup({ rootURI }) {
         'admin-pending-count',
       );
       check(!find('export').hidden, 'profile-export-owner-only');
-      find('manage').dispatchEvent(new win.Event('command'));
+      find('activity').click();
       await waitUntil(() => find('panel')?.querySelector('select'));
       check(
         find('panel')?.textContent.includes('Test member') &&
@@ -291,7 +317,22 @@ async function startup({ rootURI }) {
         'code-required',
       );
       find('panel').querySelector('select').value = 'reader';
-      find('panel').querySelector('input').value = 'abcde 12345';
+      const field=find('panel').querySelector('.pb-actions input');
+      const paste=(text, target=field)=>{
+        const event=new win.Event('paste',{cancelable:true});
+        Object.defineProperty(event,'clipboardData',{value:{getData:()=>text}});
+        target.dispatchEvent(event);
+      };
+      const msg='PaperBridge 入组核对 · 群组 999000001 · Zotero ID 900003 · 设备 11111111 · 核对码 ABCDE12345';
+      const quickPaste=find('panel').querySelector('input[aria-label="粘贴核对信息"]');
+      paste(msg.replace('11111111','33333333'),quickPaste);
+      check(!field.value && find('panel').querySelectorAll('.pb-actions input')[1].value==='ABCDE12345' &&
+        !decisions.length,'same-user-different-device');
+      paste(msg.replace('900003','900004'));
+      check(!field.value && !decisions.length && !prompts.length,'reject-wrong-message');
+      paste(msg);
+      check(field.value==='ABCDE12345' && !decisions.length && !prompts.length,'paste-never-approves');
+      await inspectLayout('matched');
       button('通过').click();
       await waitUntil(() => find('panel')?.textContent.includes('暂无待审批'));
       check(
@@ -335,11 +376,52 @@ async function startup({ rootURI }) {
           find('panel').textContent.includes('已保存到服务器'),
         'save-policy',
       );
-      host.Services = Services;
+      host.Services = fakeServices;
+      host.ChromeUtils = onboardingHost.ChromeUtils;
+      picked=PathUtils.join(root,'team.xpi');
+      c.transport.manage=async data=>data.action==='profile'?server:undefined;
+      check(!find('package').hidden && find('more')?.contains(find('export')),'private-package-requires-owner');
+      find('package').dispatchEvent(new win.Event('command'));
+      await waitUntil(()=>proofs.alert);
+      check(!!(await IOUtils.exists(picked)) && proofs.alert?.includes('只把这个 XPI'),'native-owner-export');
+      delete proofs.alert;
+      const jar='jar:'+Services.io.newFileURI(Zotero.File.pathToFile(picked)).spec+'!/';
+      const tmpPr=PathUtils.join(root,'onboarding');
+      await IOUtils.makeDirectory(tmpPr);
+      const memberHost={...onboardingHost, rootURI:jar, justInstalled:true,
+        Zotero:new Proxy(z,{get:(t,k)=>k==='Profile'?{dir:tmpPr}:t[k]})};
+      const unbound=await new ZGCS.Onboarding(memberHost).restore();
+      find('panel')?.dispatchEvent(new win.Event('pb-close'));
+      const menu=find('menu');
+      menu.remove();
+      try {
+        unbound.attachWindow(win);
+        await waitUntil(()=>find('panel')?.querySelector('input[type=email]'));
+        check(find('join')?.textContent==='正在处理…' && find('panel')?.textContent.includes(server.origin),'one-package-entry');
+        check(!await IOUtils.exists(PathUtils.join(tmpPr,'paperbridge','request.json')),'no-call-before-consent');
+        let sent=0;
+        const request={userId:'900003',group:server.groupId,device:'11111111',role:'member',
+          status:'pending',submitted:true,code:'ABCDE12345'};
+        unbound.app.submit=async (site,form)=>{
+          if(site.origin!==server.origin||form.requested!=='member'||form.email!=='member@example.org') throw Error('form');
+          sent++;unbound.app={pending:true,current:request};
+        };
+        find('submit').click();
+        await waitUntil(()=>find('copy'));
+        check(sent===1 && clipboard==='' && !!find('copy'),'explicit-submit');
+        checkSetup('copy');
+        find('copy').click();
+        check(clipboard.includes('Zotero ID 900003') && clipboard.includes(request.code) &&
+          !clipboard.includes('@')&&!clipboard.includes(server.origin),'safe-copy');
+      } finally {
+        await unbound.stop();
+        doc.getElementById('menu_ToolsPopup').appendChild(menu);
+        host.Services=Services;
+      }
       membership.role = 'member';
       delete membership.pending;
       c.refreshStatus();
-      check(find('manage').hidden && !find('panel'), 'admin-view-clears-after-role-change');
+      check(find('manage').hidden && find('package').hidden && !find('panel'), 'admin-view-clears-after-role-change');
       check(storage.getEnabledForLibrary(a.libraryID) === false, 'chosen-group-only');
       check(storage.getEnabledForLibrary(b.libraryID) === true, 'other-group-unchanged');
       check(storage.getEnabledForLibrary(pp) === before, 'personal-unchanged');

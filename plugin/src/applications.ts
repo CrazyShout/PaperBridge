@@ -1,3 +1,4 @@
+import { saveTeamPackage } from './join.ts';
 import { GateError } from '../../shared/model.ts';
 import { Files } from './files.ts';
 import type { Host, Config } from './host.ts';
@@ -139,6 +140,7 @@ export class Application {
     status: string;
     created: number;
     submitted: boolean;
+    device: string;
     code: string;
   };
   private busy = false;
@@ -182,6 +184,7 @@ export class Application {
       role: row.form.requested,
       group: row.server.groupId,
       status: row.status,
+      device: row.profileId.slice(0,8),
       submitted: row.submitted,
       created: row.created,
     };
@@ -211,6 +214,7 @@ export class Application {
         status: stored.status,
         created: stored.created,
         submitted: true,
+        device: '',
         code: '',
       };
       return;
@@ -433,6 +437,7 @@ export async function exportServer(
   c: Config,
   transport: Transport,
   active: () => boolean,
+  packageOnly = false,
 ) {
   const data = checkServerProfile(await transport.manage({ action: 'profile' }));
   if (
@@ -444,6 +449,18 @@ export async function exportServer(
     throw new GateError('bad_server');
   const { FilePicker } = h.ChromeUtils.importESModule('chrome://zotero/content/modules/filePicker.mjs');
   const picker = new FilePicker();
+  if (packageOnly) {
+    picker.init(win, '保存组内安装包，仅限本组分享', picker.modeSave);
+    picker.defaultString = 'PaperBridge-Group-' + h.pluginVersion + '.xpi';
+    picker.defaultExtension = 'xpi';
+    picker.appendFilter('Zotero 插件', '*.xpi');
+    const result = await picker.show();
+    if (result === picker.returnReplace) throw new GateError('new_package');
+    if (result !== picker.returnOK || !active()) return;
+    await saveTeamPackage(h, picker.file, data, active);
+    h.Services.prompt.alert(win, 'PaperBridge', '只把这个 XPI 私发给组员。包内有本组的服务器地址和公钥，不含个人授权。组员安装后点「加入群组」即可申请。');
+    return;
+  }
   picker.init(win, '保存可供本组共用的 PaperBridge 设置', picker.modeSave);
   picker.defaultString = 'PaperBridge-Server.paperbridge';
   picker.defaultExtension = 'paperbridge';

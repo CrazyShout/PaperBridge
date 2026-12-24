@@ -1,3 +1,4 @@
+import { suggestedContact, verificationText, parseVerification } from './join.ts';
 import { usageView } from './usage.ts';
 import { parsePolicy, policyModes } from './policy.ts';
 import { GateError } from '../../shared/model.ts';
@@ -48,6 +49,25 @@ function layout(win: any, title: string, subtitle: string, size: number, onClose
       size +
       'px;max-width:94vw;max-height:88vh;overflow:auto;display:block;padding:24px 26px;background:#fff;border-radius:15px;box-shadow:0 22px 60px #051b3538;user-select:text;',
   );
+  // Zotero sets native form-control margins and fixed button heights.
+  // Scope the reset to setup dialogs so labels stay centered on both platforms.
+  const styles = el(shade,'style');
+  styles.textContent = `
+    #paperbridge-panel section:not(.pb-admin) :is(button,input,select) {
+      box-sizing:border-box;min-width:0;margin:0;text-indent:0;text-transform:none;
+      font-family:inherit;line-height:20px;font-size:14px;letter-spacing:normal
+    }
+    #paperbridge-panel section:not(.pb-admin) input {display:block;user-select:text}
+    #paperbridge-panel section:not(.pb-admin) button {
+      display:inline-flex;justify-content:center;align-items:center;min-height:38px;height:auto;
+      text-align:center;white-space:normal;border-radius:6px
+    }
+    #paperbridge-panel section:not(.pb-admin) button:hover {filter:brightness(.95)}
+    #paperbridge-panel section:not(.pb-admin) :is(button,input,select):focus-visible {
+      outline:2px solid #3677ed;outline-offset:2px
+    }
+    #paperbridge-panel section:not(.pb-admin) label {min-width:0;max-width:100%;margin-inline:0}
+  `;
   panel.setAttribute('role', 'dialog');
   panel.setAttribute('aria-modal', 'true');
   panel.setAttribute('aria-label', title);
@@ -59,7 +79,7 @@ function layout(win: any, title: string, subtitle: string, size: number, onClose
       p,
       'button',
       t,
-      'appearance:none;cursor:pointer;font-weight:550;padding:8px 13px;font-size:13px;border-radius:7px;color:#16345a;border:1px solid #d1ddea;background:#f5f9fe;' +
+      'appearance:none;cursor:pointer;font-weight:600;padding:8px 13px;font-size:13px;border-radius:7px;color:#16345a;border:1px solid #d1ddea;background:#f5f9fe;' +
         style,
     );
     b.type = 'button';
@@ -84,8 +104,9 @@ function layout(win: any, title: string, subtitle: string, size: number, onClose
       const controls = Array.from(
         panel.querySelectorAll('input:not([disabled]),select:not([disabled]),button:not([disabled])'),
       ) as any[];
-      const first = controls[0],
-        last = controls.at(-1);
+      const visible = controls.filter(n=>n.getClientRects().length);
+      const first = visible[0],
+        last = visible.at(-1);
       if (e.shiftKey && doc.activeElement === first) {
         e.preventDefault();
         last?.focus();
@@ -95,7 +116,7 @@ function layout(win: any, title: string, subtitle: string, size: number, onClose
       }
     }
   });
-  const done = button(top, '关闭', close, 'border:none;background:#fff;color:#51657c;padding:5px;');
+  const done = button(top, '关闭', close, 'border:none;background:#fff;color:#51657c;padding:0 4px;min-height:28px;');
   const heading = el(panel, 'h2', title, 'font-size:23px;letter-spacing:-.4px;margin:10px 0 5px;color:#102e55;');
   const muted = (p: any, t: string) =>
     el(p, 'div', t, 'font-size:13px;line-height:1.6;color:#536782;overflow-wrap:anywhere;');
@@ -149,37 +170,53 @@ export function requestForm(
   server: ServerProfile,
   lib: any,
   userId: string,
+  users?: any,
 ): Promise<Contact | undefined> {
   return new Promise((resolve) => {
-    const ui = layout(win, '申请加入 PaperBridge', lib.name + ' · Zotero 账号 ' + userId, 480, () =>
+    const ui = layout(win, '加入 ' + lib.name, '确认你的资料，交给管理员审核。', 464, () =>
       resolve(undefined),
     );
     const { el, body, field, choose, muted, button } = ui;
+    ui.heading.style.overflowWrap = 'anywhere';
     const site = el(
       body,
       'div',
       '',
       'border-radius:9px;background:#edf4fe;padding:11px 14px;overflow-wrap:anywhere;',
     );
-    el(site, 'strong', '百度网盘 · OpenList', 'display:block;color:#174a98;');
-    muted(site, server.origin + '  ·  群组 ' + server.groupId);
+    el(site, 'strong', 'Zotero ID ' + userId + '　·　群组 ' + server.groupId, 'display:block;color:#174a98;');
+    muted(site, 'OpenList　' + server.origin);
     const name = field(body, '姓名', 'text'),
       email = field(body, '联系邮箱', 'email', 200);
+    const defaults = suggestedContact(users);
+    name.value = defaults.name;
+    email.value = defaults.email;
+    name.placeholder = '管理员认识的姓名';
+    email.placeholder = '你的联系邮箱';
+    const rolesRow = ui.row(body);
+    rolesRow.style.marginTop = '14px';
+    el(rolesRow,'span','组员 · 可上传和下载','flex:1;min-width:128px;font-weight:600;');
     const role = choose(body, '申请身份', roles, 'member');
     const explanation = muted(body, info.member);
+    role.parentElement.style.display = explanation.style.display = 'none';
+    button(rolesRow,'更改身份',()=>{
+      rolesRow.style.display = 'none';
+      role.parentElement.style.display = explanation.style.display = 'block';
+      role.focus();
+    },'padding:4px 8px;font-size:12px;min-height:30px;');
     role.addEventListener('change', () => {
       explanation.textContent = info[role.value as Role];
     });
     el(
       body,
       'p',
-      '请确认服务来自本组管理员。管理员可见姓名、邮箱、账号编号和申请身份。授权后可查看设备连接、索引进度和传输汇总，不记录阅读明细。核对码请私发管理员。',
+      '请核对群组与服务器地址。提交后管理员可见上方资料，授权后可查看设备连接、索引进度与传输汇总，不记录阅读明细。',
       'font-size:13px;color:#536782;margin:15px 0 16px;',
     );
     const buttons = ui.row(body);
     buttons.style.justifyContent = 'flex-end';
     button(buttons, '取消', ui.close);
-    button(
+    const submit = button(
       buttons,
       '提交申请',
       () => {
@@ -187,7 +224,9 @@ export function requestForm(
         try {
           validForm(form);
         } catch {
-          ui.warn(describeError('invalid_application'));
+          const badName = !form.name || /[\p{C}<>]/u.test(form.name);
+          ui.warn(badName ? '请填写姓名，去掉特殊符号。' : '请检查联系邮箱，例如 name@example.org。');
+          (badName ? name : email).focus();
           return;
         }
         resolve(form);
@@ -195,48 +234,69 @@ export function requestForm(
       },
       ui.primary,
     );
-    name.focus();
+    if (!name.value) name.focus();
+    else if (!email.value) email.focus();
+    else ui.done.focus();
+    submit.id = 'paperbridge-submit';
   });
 }
-export function progressPanel(win: any, app: Application, action: (cancel: boolean) => void) {
+export function progressPanel(win: any, h: Host, app: Application, action: (cancel: boolean) => void) {
   const status = app.current;
   if (!status) return;
   const ui = layout(
     win,
     stateLabel[status.status] || '申请进度',
-    '群组 ' + status.group + ' · 申请身份 ' + names[status.role],
+    '群组 ' + status.group + ' · ' + names[status.role],
     474,
     () => {},
   );
   const { body, el, muted, button } = ui;
   if (!app.pending) {
-    muted(body, '本机未获得本次授权。如需重新申请，请从工具菜单重新导入通用设置。');
+    muted(body, '本机未获得授权。需要重新申请时，请关闭窗口，点击顶部的群组按钮。');
     return;
   }
-  el(body, 'div', '设备核对码', 'font-weight:600;color:#375779;');
+  if (status.status === 'approved') {
+    muted(body, '管理员已通过。联网后会自动连接，完成前请先别添加附件。');
+    button(body, '立即连接', () => {ui.close();action(false);}, ui.primary+'margin-top:16px;');
+    return;
+  }
+  el(body, 'div', '把核对信息私发给管理员', 'font-weight:600;color:#375779;');
   const code = el(
     body,
     'input',
     '',
-    'font:600 23px monospace;color:#124589;border:0;padding:12px;background:#f0f6ff;letter-spacing:3px;text-align:center;width:100%;margin:8px 0 12px;border-radius:8px;',
+    'font:600 22px/28px monospace;color:#124589;border:0;height:52px;padding:10px 6px;background:#f0f6ff;letter-spacing:2px;text-align:center;width:100%;margin:8px 0 12px;border-radius:8px;',
   );
   code.readOnly = true;
   code.value = status.code;
   code.setAttribute('aria-label', '设备核对码');
   code.addEventListener('click', () => code.select());
-  muted(
-    body,
-    '请用管理员熟悉的私聊账号，把 Zotero ID ' +
-      status.userId +
-      ' 和核对码一起发给管理员。申请保留 7 天。等待期间不会接管群组附件，Zotero 打开时会自动查询回执。',
-  );
+  muted(body, 'Zotero ID ' + status.userId + ' · 设备 ' + status.device);
+  const copy = button(body,'复制核对信息',()=>{
+    if (!ui.shade.isConnected || app.current?.device !== status.device ||
+        app.current?.code !== status.code || !app.pending) {
+      ui.close();
+      return;
+    }
+    try {
+      h.Zotero.Utilities.Internal.copyTextToClipboard(verificationText(status));
+      copy.textContent = '已复制，去私聊粘贴';
+      ui.warn('');
+    } catch {
+      code.focus();code.select();
+      ui.warn('复制失败。请手动复制核对码，并附上方 Zotero ID 私发给管理员。');
+    }
+  },ui.primary+'width:100%;margin:14px 0 10px;');
+  copy.id='paperbridge-copy';
+  muted(body, '请勿发到群里。可以关闭此窗口，审批通过后 Zotero 会自动连接。申请保留 7 天。');
   const buttons = ui.row(body);
   buttons.style.marginTop = '18px';
-  if (status.status !== 'approved')
-    button(buttons, '撤回申请', () => {
-      ui.close();
-      action(true);
-    });
+  buttons.style.justifyContent = 'flex-end';
+  button(buttons, '撤回申请', () => {
+    if (!h.Services.prompt.confirm(win, 'PaperBridge', '撤回本机的入组申请？撤回后需要重新申请。')) return;
+    ui.close();
+    action(true);
+  });
   button(
     buttons,
     status.submitted ? '刷新进度' : '重试提交',
@@ -244,7 +304,7 @@ export function progressPanel(win: any, app: Application, action: (cancel: boole
       ui.close();
       action(false);
     },
-    ui.primary,
+    status.submitted ? '' : ui.primary,
   );
 }
 export async function managePanel(
@@ -299,6 +359,7 @@ export async function managePanel(
     #paperbridge-panel .pb-admin .pb-content {padding:0 var(--gutter) 6px}
     #paperbridge-panel .pb-admin .pb-hint {font-size:13px;line-height:1.6;color:var(--sub);overflow-wrap:anywhere}
     #paperbridge-panel .pb-admin .pb-member {padding:21px 0}
+    #paperbridge-panel .pb-admin .pb-matched {box-shadow:inset 3px 0 #1456cd;padding-inline-start:12px}
     #paperbridge-panel .pb-admin .pb-member+.pb-member {border-top:1px solid var(--line)}
     #paperbridge-panel .pb-admin .pb-summary {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:14px}
     #paperbridge-panel .pb-admin .pb-approved {grid-template-columns:minmax(0,1fr) auto auto}
@@ -386,6 +447,7 @@ export async function managePanel(
   decorate(body, 'body');
 
   const ok = () => ui.shade.isConnected && live();
+  let initial = true;
   let tab = 'pending',
     busy = false,
     version = 0;
@@ -415,6 +477,8 @@ export async function managePanel(
             legacy:true, requested:d.role, role:d.role, status:'approved', usage:d.usage});
         }
       }
+      if (initial && !all.some(d=>d.status==='pending') && all.some(d=>d.status==='approved')) tab='approved';
+      initial=false;
       body.replaceChildren();
       meta.replaceChildren();
       block(meta, 'id', '群组 ' + list.groupId);
@@ -529,7 +593,36 @@ export async function managePanel(
           ? '收到申请后，你可以在这里核对身份并审批。'
           : '成员的申请通过后，已授权的设备会显示在这里。');
       } else if (tab === 'pending') {
-        block(content, 'hint', '请通过已知联系方式核对本人和 Zotero ID，再输入对方私发的设备核对码。').style.marginTop = '18px';
+        block(content,'hint','核实私信来自本人，再粘贴整条核对信息。也可以在对应成员下输入 10 位核对码。').style.marginTop = '16px';
+      }
+      const fieldsByDevice = new Map<string,any>();
+      const matchMessage = (text: string) => {
+        if (!ok() || busy) return;
+        const msg = parseVerification(text);
+        const matches = msg && msg.group === String(list.groupId) ? items.filter(d=>
+          String(d.userId)===msg.userId && fieldsByDevice.has(d.id) && d.id.slice(0,8)===msg.device) : [];
+        if (!msg || matches.length!==1) {
+          ui.warn('未找到唯一匹配的申请。请核对群组、账号和设备，或让对方重新复制。');
+          return;
+        }
+        for (const other of fieldsByDevice.values()) other.closest('.pb-member')?.classList.remove('pb-matched');
+        const field = fieldsByDevice.get(matches[0].id);
+        ui.warn('');
+        field.value = msg.code;
+        field.focus();
+        field.scrollIntoView?.({block:'nearest'});
+        field.closest('.pb-member')?.classList.add('pb-matched');
+      };
+      if (tab==='pending' && items.length>1) {
+        const paste = el(content,'input','','margin:10px 0 12px;');
+        paste.placeholder = '在这里粘贴私信，自动定位申请';
+        paste.setAttribute('aria-label','粘贴核对信息');
+        paste.maxLength = 241;
+        paste.autocomplete = 'off';
+        paste.addEventListener('paste',(e:any)=>{
+          e.preventDefault();
+          matchMessage(e.clipboardData?.getData('text/plain') || '');
+        });
       }
       for (const d of items) {
         if (!roles.includes(d.requested) || !/^([a-f0-9-]{36})$/.test(d.id)) continue;
@@ -579,7 +672,18 @@ export async function managePanel(
         }
         const code = pending ? field(fields, '设备核对码', 'text', 11) : null;
         if (code) {
-          code.placeholder = '10 位核对码';
+          fieldsByDevice.set(d.id,code);
+          code.placeholder = '粘贴核对信息';
+          code.addEventListener('input',()=>code.closest('.pb-member')?.classList.remove('pb-matched'));
+          code.addEventListener('paste',(e:any)=>{
+            const text = e.clipboardData?.getData('text/plain') ?? '';
+            e.preventDefault();
+            code.closest('.pb-member')?.classList.remove('pb-matched');
+            code.value='';
+            const simple = text.replace(/\s/g,'').toUpperCase();
+            if (/^[0-9A-F]{10}$/.test(simple)) {code.value=simple;ui.warn('');return;}
+            matchMessage(text);
+          });
           code.spellcheck = false;
           code.setAttribute('aria-label', d.name + ' 的设备核对码');
         }
@@ -607,7 +711,7 @@ export async function managePanel(
             !h.Services.prompt.confirm(
               win,
               'PaperBridge · 确认操作',
-              d.name + ' · Zotero ID ' + d.userId + '\n' + verb + '？',
+              d.name + ' · Zotero ID ' + d.userId + ' · 设备 ' + d.id.slice(0,8) + '\n' + verb + '？',
             )
           )
             return;

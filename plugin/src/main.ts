@@ -1,3 +1,4 @@
+import { packagedProfile } from './join.ts';
 import { includesType, policyModes } from './policy.ts';
 import { Application, names, storeReceipt, exportServer } from './applications.ts';
 import { stateLabel, requestForm, progressPanel, managePanel, closePanel } from './member-ui.ts';
@@ -58,6 +59,7 @@ export class Controller {
   private queueError?: string;
   private indexAt = 0;
   private indexMessage = '';
+  private indexError = '';
   private indexGroup = 0;
   private indexAdded = 0;
   private restartRequired = false;
@@ -931,6 +933,7 @@ export class Controller {
           throw e;
         }
       }
+      this.indexError = '';
       this.indexAdded += page.entries.length;
       this.indexMessage = '附件索引 · 本次收到 ' + this.indexAdded + ' 条 · ' + (page.more ? '正在更新' : '已检查') + ' · 打开时下载';
       if (!page.more) {
@@ -944,7 +947,8 @@ export class Controller {
         this.indexAt = Date.now() + 2500;
     } catch (e: any) {
       // A failed background check must not stop existing transfers or cached opens.
-      this.indexMessage = '附件索引 · ' + describeError(e instanceof GateError ? e.code : 'transport_failed');
+      this.indexError = describeError(e instanceof GateError ? e.code : 'transport_failed');
+      this.indexMessage = '附件索引 · ' + this.indexError;
       this.indexAt = Date.now() + Math.max(30000, e?.retryAfterMs || 0);
     }
   }
@@ -1325,28 +1329,42 @@ export class Controller {
     const warning = (this.transport instanceof DirectStorage && !this.transport.connected) || !accountOk || this.restartRequired || this.state.isolationFault || !!this.queueError ||
       (!!expiry && expiry <= Date.now());
     const idle = this.state.paused ? '已暂停' : attention ? '需处理 ' + attention : pending ? '待办 ' + pending : '';
-    const compact = warning ? mode : activity.label || idle || (member?.pending ? '待审批 '+member.pending : '');
-    return { text: lines.join('\n'), summary, compact, warning: warning || !!attention, busy: !!activity.label };
+    const issue = this.config.daily && accountOk && !!this.indexError;
+    const compact = warning ? mode : activity.label || idle || (issue ? '索引重试中' : '') ||
+      (member?.pending ? '待审批 '+member.pending : '');
+    const brief = [
+      (member ? names[member.role] + ' · ' : '') + mode,
+      activity.label || (attention || pending ? '待办 ' + pending + ' · 需处理 ' + attention :
+        (member && !warning && !issue && !this.state.paused ? '当前没有待办，双击附件即可打开。' : '')),
+      warning ? (!accountOk ? describeError('account_changed') : this.restartRequired ? describeError('restart_required') :
+        this.state.isolationFault ? describeError('isolation_broken') : this.queueError ? describeError(this.queueError) :
+        describeError('needs_auth')) : issue ? this.indexError : !member ? '尚未核验连接，稍后会自动重试。' : '',
+      details[0],
+    ].filter(Boolean).join('\n');
+    return { text: lines.join('\n'), brief, summary, compact, warning: warning || !!attention || issue,
+      retry: !!pending || !!attention, busy: !!activity.label };
   }
   statusText() {
     return this.statusView().text;
   }
   private refreshStatus() {
     if (!this.windows.size) return;
-    const { text, summary, compact, warning, busy } = this.statusView();
+    const { text, summary, compact, warning, busy, retry: hasWork } = this.statusView();
     const member=this.membership();
     const admin=member?.role==='admin'||member?.role==='owner';
     if(admin&&member?.pending&&member.notice&&member.notice!==this.lastNotice&&this.h.Zotero.ProgressWindow){
       this.lastNotice=member.notice;
       const alert=new this.h.Zotero.ProgressWindow({closeOnClick:true});
       alert.changeHeadline('PaperBridge · 新的入组申请');
-      alert.addDescription('有 '+member.pending+' 份申请待审批，请打开「工具 → PaperBridge → 成员管理」。');
+      alert.addDescription('有 '+member.pending+' 份申请，点击顶部「PaperBridge · 待审批」即可处理。');
       alert.show();alert.startCloseTimer(12000);
     }
     for (const win of this.windows.keys()) {
       const doc = win.document;
       const exportMenu=doc.getElementById('paperbridge-export');
       if(exportMenu)exportMenu.hidden=member?.role!=='owner';
+      const packageMenu=doc.getElementById('paperbridge-package');
+      if(packageMenu)packageMenu.hidden=member?.role!=='owner';
       const manage=doc.getElementById('paperbridge-manage');
       if(manage){
        manage.hidden=!admin;
@@ -1363,7 +1381,9 @@ export class Controller {
         button.style.color = warning ? 'var(--accent-orange, #bb6100)' :
           busy ? 'var(--accent-blue, #3274ba)' : 'inherit';
       }
-      doc.getElementById('zgcs-status')?.setAttribute('label', summary);
+      doc.getElementById('zgcs-status')?.setAttribute('label',this.config.daily ? '查看传输状态…' : summary);
+      const retry=doc.getElementById('zgcs-retry');
+      if (this.config.daily && retry) retry.hidden = !hasWork;
       doc.getElementById('zgcs-pause')?.setAttribute('label', this.state.paused ? '恢复自动传输' : '暂停自动传输');
     }
   }
@@ -1625,8 +1645,15 @@ export class Controller {
       button.style.cssText = 'font:inherit;font-size:12px;font-weight:500;white-space:nowrap;' +
         'background:transparent;border:1px solid color-mix(in srgb,currentColor 22%,transparent);' +
         'padding:2px 7px;border-radius:6px;margin-inline:5px;cursor:pointer;-moz-window-dragging:no-drag';
-      button.addEventListener('click', () =>
-        c.h.Services.prompt.alert(window, 'PaperBridge', c.statusText()));
+      button.addEventListener('click', () => {
+        const admin = window.document.getElementById('paperbridge-manage');
+        const view = c.statusView();
+        if (c.membership()?.pending && view.compact.startsWith('待审批') && admin && !admin.hidden) {
+          admin.dispatchEvent(new window.Event('command'));
+          return;
+        }
+        c.h.Services.prompt.alert(window, 'PaperBridge', c.config.daily ? view.brief : view.text);
+      });
       toolbar.insertBefore(button, toolbar.querySelector('#zotero-tb-sync-error'));
       c.refreshStatus();
     }
@@ -1641,7 +1668,8 @@ export class Controller {
       toolsMenu.appendChild(root);
     }
     if (menu) {
-      const add = (id: string, label: string, action: () => any) => {
+      const extra = c.config.daily ? window.document.createXULElement('menupopup') : menu;
+      const add = (id: string, label: string, action: () => any, target = menu) => {
         const e = window.document.createXULElement('menuitem');
         e.id = id;
         e.setAttribute('label', label);
@@ -1652,24 +1680,27 @@ export class Controller {
             c.showError(window, error);
           }
         });
-        menu.appendChild(e);
+        target.appendChild(e);
       };
       add('zgcs-status', '查看传输状态', () =>
         c.h.Services.prompt.alert(window, 'PaperBridge', c.statusText()),
       );
       if(c.config.daily && c.transport instanceof Transport){
         const transport=c.transport;
-        add('paperbridge-export','导出通用服务器设置…',async()=>{
-           if(c.membership()?.role!=='owner')throw new GateError('permission_denied');
-           await exportServer(c.h,window,c.config,transport,()=>c.running&&c.sameAccount());
-        });
+        const exportForGroup = async (team: boolean) => {
+          const allowed = () => c.running && c.sameAccount() && c.membership()?.role === 'owner';
+          if(!allowed()) throw new GateError('permission_denied');
+          await exportServer(c.h,window,c.config,transport,allowed,team);
+        };
+        add('paperbridge-package','导出组内安装包…',()=>exportForGroup(true));
+        add('paperbridge-export','导出通用服务器设置…',()=>exportForGroup(false),extra);
         add('paperbridge-manage','成员管理…',async()=>{
           const live=()=>c.running&&c.sameAccount()&&['admin','owner'].includes(c.membership()?.role??'');
           if(!live())throw new GateError('permission_denied');
           await managePanel(window,c.h,transport,live,()=>c.refreshStatus());
         });
       }
-      addUpdateAction(c.h, window, menu);
+      addUpdateAction(c.h, window, extra);
       add('paperbridge-check', '检查服务连接', async () => {
         if (!c.sameAccount()) throw new GateError('account_changed');
         if (c.restartRequired) throw new GateError('restart_required');
@@ -1677,6 +1708,10 @@ export class Controller {
           await c.transport.validateConnection(true);
         } finally {
           c.refreshStatus();
+        }
+        if (c.config.daily) {
+          c.h.Services.prompt.alert(window,'PaperBridge','连接正常。\n' + c.statusView().brief);
+          return;
         }
         c.h.Services.prompt.alert(window, 'PaperBridge', (c.config.webDAV ? '已核验坚果云共享目录。\n' : c.config.oneDrive ? '已核验 OneDrive 目录读取权限。\n' : '服务身份与群组权限核验通过。\n') + c.statusText());
       });
@@ -1754,18 +1789,18 @@ export class Controller {
         add('paperbridge-index', '检查附件索引更新', async () => {
           c.indexAt = 0;
           c.wakeQueue(0);
-        });
+        },extra);
         if (!this.config.relay) add('paperbridge-session', '更新服务会话…', () => c.updateSession(window));
         if (!this.config.relay) add('zgcs-configure', '配置服务与群组…', () => c.configure(window));
       }
       add('zgcs-retry', '立即重试待办', () => c.retryPending());
-      add('zgcs-pause', '暂停自动传输', () => c.togglePaused());
+      add('zgcs-pause', '暂停自动传输', () => c.togglePaused(),extra);
       const selected = () => {
         const items = window.ZoteroPane.getSelectedItems();
         if (items.length !== 1 || !c.managed(items[0])) throw new GateError('select_managed_pdf');
         return items[0];
       };
-      add('paperbridge-cancel', '取消所选待办（保留文件）', () => c.cancelTask(selected()));
+      add('paperbridge-cancel', '取消所选待办（保留文件）', () => c.cancelTask(selected()),extra);
       add('paperbridge-requeue', '重新建立所选上传任务', async () => {
         const item = selected();
         if (
@@ -1776,7 +1811,7 @@ export class Controller {
           )
         )
           await c.restartTask(item);
-      });
+      },extra);
       c.refreshStatus();
       const entry = window.document.createXULElement('menuitem');
       entry.id = 'zgcs-publish';
@@ -1815,8 +1850,16 @@ export class Controller {
           c.showError(window, e);
         }
       });
-      menu.appendChild(restore);
-      if (c.config.daily) return;
+      extra.appendChild(restore);
+      if (c.config.daily) {
+        const advanced = window.document.createXULElement('menu');
+        advanced.id = 'paperbridge-more';
+        advanced.setAttribute('label','更多操作');
+        advanced.appendChild(extra);
+        menu.appendChild(advanced);
+        c.refreshStatus();
+        return;
+      }
       const isolation = window.document.createXULElement('menuitem');
       isolation.id = 'zgcs-isolation';
       isolation.setAttribute(
@@ -1883,12 +1926,17 @@ export class Onboarding {
   private connecting = false;
   private stopped = false;
   private app: Application;
+  private packaged?: ReturnType<typeof packagedProfile>;
+  private packageError = false;
+  private offered = false;
   private timer?: ReturnType<typeof setTimeout>;
   constructor(private h: Host) {
     this.app = new Application(h, () => !this.stopped && !this.current);
   }
   async restore() {
     await this.app.restore();
+    try { this.packaged = packagedProfile(this.h); }
+    catch { this.packageError = true; }
     return this;
   }
   private tick() {
@@ -1905,6 +1953,19 @@ export class Onboarding {
     for (const w of this.windows.keys()) {
       const entry = w.document.getElementById('paperbridge-import');
       const status = w.document.getElementById('paperbridge-progress');
+      const primary = w.document.getElementById('paperbridge-join');
+      if (primary) {
+        primary.disabled = this.connecting;
+        primary.textContent = this.connecting ? '正在处理…' :
+          this.app.pending ? (this.app.current ? stateLabel[this.app.current.status] : '切换回申请账号') :
+          (this.packaged ? '加入群组' : '连接群组');
+        primary.title = 'PaperBridge · ' + primary.textContent;
+      }
+      const quick = w.document.getElementById('paperbridge-quick');
+      if (quick) {
+        quick.hidden = this.app.pending;
+        quick.disabled = this.connecting;
+      }
       if (entry) {
         entry.setAttribute('label', this.connecting ? '正在连接…' : '导入服务器设置或邀请…');
         entry.disabled = this.connecting || this.app.pending;
@@ -1930,6 +1991,37 @@ export class Onboarding {
       popup = doc.createXULElement('menupopup');
     menu.id = 'paperbridge-menu';
     menu.setAttribute('label', 'PaperBridge');
+    const quickStart = () => {
+      if (this.stopped || this.connecting || !this.windows.has(win)) return;
+      if (this.app.pending && this.app.current) return this.show(win);
+      if (this.app.pending) {
+        this.h.Services.prompt.alert(win,'PaperBridge','本机有其他账号的申请。请先切换回提交申请时的 Zotero 账号。');
+        return;
+      }
+      if (this.packageError) {
+        this.h.Services.prompt.alert(win,'PaperBridge','组内安装包的设置无效，请向管理员索取新包，或从工具菜单导入设置文件。');
+        return;
+      }
+      void this.connect(win, this.packaged ? 'quick' : 'start');
+    };
+    const toolbar = doc.getElementById('zotero-tabs-toolbar');
+    if (toolbar) {
+      const primary = doc.createElementNS('http://www.w3.org/1999/xhtml','button');
+      primary.type = 'button';
+      primary.id = 'paperbridge-join';
+      primary.style.cssText = 'display:inline-flex;align-items:center;gap:5px;white-space:nowrap;cursor:pointer;' +
+        'font:600 12px system-ui;color:white;background:#1456cd;border:0;border-radius:6px;margin-inline:6px;' +
+        'padding:4px 10px;-moz-window-dragging:no-drag';
+      primary.addEventListener('click',quickStart);
+      toolbar.insertBefore(primary,toolbar.querySelector('#zotero-tb-sync-error'));
+    }
+    if (this.packaged) {
+      const quick = doc.createXULElement('menuitem');
+      quick.id = 'paperbridge-quick';
+      quick.setAttribute('label','加入群组…');
+      quick.addEventListener('command',quickStart);
+      popup.appendChild(quick);
+    }
     const join = doc.createXULElement('menuitem');
     join.id = 'paperbridge-import';
     join.addEventListener('command', () => this.connect(win));
@@ -1944,10 +2036,17 @@ export class Onboarding {
     this.windows.set(win, menu);
     this.labels();
     this.tick();
+    if (!this.offered && this.h.justInstalled && this.packaged && !this.app.current && !this.app.pending) {
+      this.offered = true;
+      void Promise.resolve(this.h.Zotero.uiReadyPromise).then(() => {
+        if (!this.stopped && this.windows.has(win) && !this.connecting && !this.app.pending &&
+            this.h.Zotero.Users.getCurrentUserID() && !doc.getElementById('paperbridge-panel')) quickStart();
+      });
+    }
   }
   private show(win: any) {
     if (this.current || this.stopped || !this.app.current) return;
-    progressPanel(win, this.app, (cancel) => {
+    progressPanel(win, this.h, this.app, (cancel) => {
       void this.connect(win, cancel ? 'cancel' : 'refresh');
     });
   }
@@ -1960,22 +2059,35 @@ export class Onboarding {
     n.show();
     n.startCloseTimer(15000);
   }
-  async connect(win: any, action: 'start' | 'auto' | 'refresh' | 'cancel' = 'start') {
+  async connect(win: any, action: 'start' | 'quick' | 'auto' | 'refresh' | 'cancel' = 'start') {
     if (this.stopped || this.current || this.connecting) return;
     this.connecting = true;
     this.labels();
     const { Zotero: z, Services: s } = this.h;
     try {
-      if (!z.Users.getCurrentUserID()) throw new GateError('sign_in_first');
+      if (!z.Users.getCurrentUserID()) {
+        if (action !== 'auto' && s.prompt.confirm(win,'PaperBridge · 先登录 Zotero',
+          '请在 Zotero 中登录，同步到左侧出现群组后，点击顶部按钮继续。现在打开账号设置？'))
+          z.Utilities.Internal.openPreferences('zotero-prefpane-account');
+        return;
+      }
       let config: Config | undefined;
-      if (action === 'start') {
-        const input = await chooseInvite(this.h, win);
+      if (action === 'start' || action === 'quick') {
+        const input = action === 'quick' ? this.packaged : await chooseInvite(this.h, win);
         if (!input || this.stopped) return;
         if (input.kind === 'paperbridge-server-v2') {
-          const user = String(z.Users.getCurrentUserID());
-          const group = boundGroup(this.h, user, input.groupId);
-          const form = await requestForm(win, input, group, user);
-          if (!form || this.stopped) return;
+          const user = String(z.Users.getCurrentUserID() || '');
+          if (!user) throw new GateError('sign_in_first');
+          let group;
+          try { group = boundGroup(this.h, user, input.groupId); }
+          catch (e) {
+            if (!(e instanceof GateError) || e.code!=='group_removed') throw e;
+            s.prompt.alert(win,'PaperBridge · 还没找到群组','请先接受 Zotero 群组邀请，再点右上角同步。看到群组后点顶部「'+
+              (this.packaged?'加入群组':'连接群组')+'」继续。群组编号 '+input.groupId+'。');
+            return;
+          }
+          const form = await requestForm(win, input, group, user, z.Users);
+          if (!form || this.stopped || !this.windows.has(win)) return;
           boundGroup(this.h, user, input.groupId);
           config = await this.app.submit(input, form);
         } else {
@@ -2001,6 +2113,7 @@ export class Onboarding {
       const windows = [...this.windows.keys()];
       for (const w of windows) {
         closePanel(w);
+        w.document.getElementById('paperbridge-join')?.remove();
         this.windows.get(w)?.remove();
       }
       this.windows.clear();
@@ -2013,8 +2126,8 @@ export class Onboarding {
       }
       const lib = boundGroup(this.h, config.expectedUserId, config.groupIds[0]);
       const role = this.app.grantedRole;
-      const text = '已连接 ' + lib.name + (role ? ' · 已授予「'+names[role]+'」' : '') +
-        '。仅接管本群组的附件。新增附件按群组策略上传，双击原附件按需读取。';
+      const text = '已加入 ' + lib.name + (role ? ' · '+names[role] : '') +
+        '。双击附件即可阅读。' + (role === 'reader' ? '本机只有阅读权限。' : '新增附件按本组设置上传。');
       if (action === 'auto') this.notify('申请已通过。' + text);
       else s.prompt.alert(win, 'PaperBridge', text);
     } catch (e) {
@@ -2035,6 +2148,7 @@ export class Onboarding {
   detachWindow(win: any) {
     closePanel(win);
     this.current?.detachWindow(win);
+    win.document.getElementById('paperbridge-join')?.remove();
     this.windows.get(win)?.remove();
     this.windows.delete(win);
   }

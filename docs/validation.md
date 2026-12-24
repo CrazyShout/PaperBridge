@@ -8,6 +8,10 @@ The [test guide](../tests/README.md) describes the reproducible checks. They exe
 
 ## Desktop and service trials
 
+For 0.16.1, the native Zotero installer loaded the public XPI on macOS and a separately exported test-group XPI on Windows 11 x64. The two signed-in test profiles used separate copies of their local data. Windows submitted a new member request and macOS matched the copied verification text to the device before approval. Automatic receipt collection and restart preserved the grant. The test site used a temporary loopback HTTPS front end for application and receipt traffic to the live private test service. This did not exercise an Internet-facing enrollment gateway.
+
+Each desktop automatically published one PDF and one HTML sample to Baidu Netdisk through OpenList. The other device retrieved both on demand. An independent cloud check verified two whole packs and four range reads. The native driver exercised the packaged plugin code with fixture-specific file picker, message and confirmation handling. No production group requests were approved in this test.
+
 The 0.16 checks exercise role-filtered summaries, interrupted transfers, idempotent publication, packed payloads, eight concurrent device grants, index acknowledgement and revocation. The macOS and Windows native drivers also verify the responsive administrator view. Device activity is a five-minute estimate. A completed server response cannot establish that a reader opened a document.
 
 The 0.15.1 automated tests start a directory with 124 simulated entries and submit eight full packs under eight distinct device grants. They check the 128/4 split, restart the service and replay all original operation IDs without duplicate writes. A separate test revokes one waiting device and checks that the other seven succeed. These checks use local storage fixtures. The native two-account load test measures concurrency separately from identity isolation.

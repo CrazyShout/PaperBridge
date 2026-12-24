@@ -21,7 +21,7 @@ async function waitForMemberLogin(generation, host) {
   return true;
 }
 
-async function startup({ rootURI, version }) {
+async function startup({ rootURI, version }, reason) {
   const generation = ++startupGeneration;
   await Zotero.initializationPromise;
   if (generation !== startupGeneration) return;
@@ -38,6 +38,7 @@ async function startup({ rootURI, version }) {
       clearTimeout,
       rootURI,
       pluginVersion: version,
+      justInstalled: reason === 5, // Zotero ADDON_INSTALL, never an ordinary startup or update
     });
     if (generation !== startupGeneration) {
       await next?.stop();
