@@ -9,12 +9,12 @@
 ## 加入群组
 
 1. **安装一个文件。** 登录 Zotero，等左栏出现目标群组。选择「工具 → 插件 → 齿轮 → 从文件安装插件…」，打开管理员私发的组内 XPI，无需解压。
-2. **确认申请。** 关闭插件管理器，在申请窗口核对群组、服务地址、姓名和联系邮箱，点「提交申请」。没有弹窗就点顶部「加入群组」。默认身份为组员，需要其他身份再点「更改身份」。
+2. **选择群组。** 关闭插件管理器。只有一个匹配的群组时，直接核对群组名、编号、服务地址、姓名和邮箱。多个群组时先选一个，再点「提交申请」。默认申请组员。没有弹窗时点顶部「加入群组」或「选择群组」。
 3. **私发核对信息。** 点「复制核对信息」，把整条消息私发给认识你的管理员。审批后自动连接，双击附件即可阅读。待审批时可关窗口，稍后点顶部按钮查看进度。
 
-已有授权的设备更新后无需重新申请。管理员如果发的是通用版和单独的 `.paperbridge` 文件，先装通用版，再点顶部「连接群组」选择设置文件。旧版个人邀请只供收件人本人使用。
+已授权设备升级后保留原绑定。通用版可识别简介带 `[PaperBridge]` 的已加入群组，仍需管理员提供的设置。也可直接从「工具 → PaperBridge → 导入服务器设置或邀请…」选择 `.paperbridge` 文件。一次连接一个群组，其余群组和个人文库沿用原设置。
 
-[下载 0.16.1 通用版](https://github.com/CrazyShout/PaperBridge/releases/download/v0.16.1/PaperBridge-0.16.1.xpi) · [公开稳定版](https://github.com/CrazyShout/PaperBridge/releases/latest) · [适用版本](docs/supported-builds.md) · [组员与管理员指南](docs/membership.zh-CN.md)
+[下载 0.17.0 通用版](https://github.com/CrazyShout/PaperBridge/releases/download/v0.17.0/PaperBridge-0.17.0.xpi) · [公开稳定版](https://github.com/CrazyShout/PaperBridge/releases/latest) · [适用版本](docs/supported-builds.md) · [组员与管理员指南](docs/membership.zh-CN.md)
 
 从 0.16.1 起，主管理员可以直接导出组内 XPI。仅在群组内分享，它包含服务器地址。公开安装包不含具体群组设置。
 

@@ -89,6 +89,21 @@ export class Files {
     if (before.type === "regular" && this.maxBytes === 104857600 && before.size > this.maxBytes)
       throw new GateError("pdf_over_limit");
     if (before.type !== "regular" || before.size < 8 || before.size > this.maxBytes) throw new GateError("invalid_size");
+    // Zotero's native digest streams off the JS thread. Check the file type
+    // separately, and retain the same size and mutation guards as the fallback.
+    if (typeof io.computeHexDigest === 'function') {
+      const n = Math.min(before.size, 256);
+      const prefix = await io.read(path, { offset: 0, maxBytes: n });
+      if (prefix.length !== n) throw new GateError('source_changing');
+      if (!validHeader(prefix, mime))
+        throw new GateError(mime === 'application/pdf' ? 'not_pdf' : 'unsupported_attachment');
+      const sha256 = await io.computeHexDigest(path, 'sha256');
+      const after = await io.stat(path);
+      if (after.type !== 'regular' || before.size !== after.size || before.lastModified !== after.lastModified ||
+          typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256))
+        throw new GateError('source_changing');
+      return { sha256, sizeBytes: before.size };
+    }
     const hasher = c.classes["@mozilla.org/security/hash;1"].createInstance(c.interfaces.nsICryptoHash);
     hasher.init(hasher.SHA256);
     const chunkSize = 1024 * 1024;

@@ -1,6 +1,6 @@
 import { GateError } from '../../shared/model.ts';
 import type { Host } from './host.ts';
-import { checkServerProfile, type ServerProfile } from './invitation.ts';
+import { boundGroup, checkDirectory, checkServerProfile, type Directory, type ServerProfile } from './invitation.ts';
 
 const id = /^[1-9]\d{0,14}$/;
 const device = /^[a-f0-9]{8}$/;
@@ -50,20 +50,54 @@ function openPackage(h: Host) {
   return reader;
 }
 
-export function packagedProfile(h: Host): ServerProfile | undefined {
+export type GroupSource = ServerProfile | Directory;
+export type GroupChoice = { groupId: string; name: string; server?: ServerProfile };
+
+export function groupChoices(h: Host, user: string, source?: GroupSource): GroupChoice[] {
+  const z = h.Zotero;
+  if (!user || String(z.Users.getCurrentUserID() || '') !== user) throw new GateError('account_changed');
+  const profiles = !source ? [] : source.kind === 'paperbridge-groups-v1'
+    ? checkDirectory(source).groups : [checkServerProfile(source)];
+  const known = new Map(profiles.map(s => [s.groupId, s]));
+  const choices = new Map<string, GroupChoice>();
+  for (const group of z.Groups.getAll()) {
+    const groupId = String(group.groupID);
+    if (!id.test(groupId) || group.archived || group.libraryType !== 'group') continue;
+    const server = known.get(groupId);
+    // Group descriptions can be public. They may signal availability, never supply an endpoint.
+    if (!server && (source || !/\[PaperBridge\]/i.test(String(group.description || '')))) continue;
+    if (String(z.Groups.getGroupIDFromLibraryID(group.libraryID)) !== groupId ||
+        z.Groups.getLibraryIDFromGroupID(Number(groupId)) !== group.libraryID) continue;
+    const lib = boundGroup(h, user, groupId);
+    const name = String(lib.name).replace(/[\p{C}]/gu,' ').trim() || groupId;
+    choices.set(groupId, { groupId, name, server });
+  }
+  return [...choices.values()];
+}
+
+// Jitter short polling across devices. The interval grows with each pending response.
+// Never leave a long-lived HTTP connection or a server-side waiter per member.
+export function receiptDelay(round: number, failures: number, jitter = Math.random()) {
+  const base = failures ? Math.min(120, 15 * 2 ** Math.min(3, failures - 1))
+    : round < 3 ? 4 : round < 7 ? 10 : round < 15 ? 20 : 60;
+  return base * 1000 + Math.floor(jitter * 1500);
+}
+
+export function packagedProfile(h: Host): GroupSource | undefined {
   if (!h.rootURI?.startsWith('jar:file:')) return;
   let reader, stream;
   try {
     reader = openPackage(h);
     if (!reader.hasEntry(entry)) return;
     const size = reader.getEntry(entry).realSize;
-    if (!Number.isSafeInteger(size) || size < 2 || size > 4096) throw new GateError('bad_server');
+    if (!Number.isSafeInteger(size) || size < 2 || size > 16384) throw new GateError('bad_server');
     stream = h.Components.classes['@mozilla.org/scriptableinputstream;1']
       .createInstance(h.Components.interfaces.nsIScriptableInputStream);
     stream.init(reader.getInputStream(entry));
     const text = stream.read(size);
     if (text.length !== size || /[^\x09\x0a\x0d\x20-\x7e]/.test(text)) throw new GateError('bad_server');
-    return checkServerProfile(JSON.parse(text));
+    const source = JSON.parse(text);
+    return source?.kind === 'paperbridge-groups-v1' ? checkDirectory(source) : checkServerProfile(source);
   } catch {
     throw new GateError('bad_server');
   } finally {
@@ -74,8 +108,9 @@ export function packagedProfile(h: Host): ServerProfile | undefined {
 
 // Rebuild from a fixed list so an old profile, receipt or unrelated file can
 // never ride along. Never modify the installed XPI or overwrite a destination.
-export async function saveTeamPackage(h: Host, file: string, profile: ServerProfile, active: () => boolean) {
-  const json = JSON.stringify(checkServerProfile(profile));
+export async function saveTeamPackage(h: Host, file: string, profile: GroupSource, active: () => boolean) {
+  const json = JSON.stringify(profile.kind === 'paperbridge-groups-v1' ? checkDirectory(profile) : checkServerProfile(profile));
+  if (json.length > 16384) throw new GateError('bad_server');
   const {IOUtils: io, Components: {classes: cc, interfaces: ci}} = h;
   if (!/\.xpi$/i.test(file) || await io.exists(file)) throw new GateError('new_package');
   if (!active()) throw new GateError('permission_denied');

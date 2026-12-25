@@ -1,12 +1,14 @@
 # Verification scope
 
-Versions 0.12 through 0.16 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
+Versions 0.12 through 0.17 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
 
 ## Automated coverage
 
 The [test guide](../tests/README.md) describes the reproducible checks. They exercise permission changes, operator renewal, invitation replay, withdrawal, cache integrity, retry behavior, conflict handling, installation and packaging. The public build adds checks for deployment-specific storage and the forwarding username. Normal CI uses synthetic records, local HTTP listeners and simulated upstream services. No personal library or cloud credentials are required.
 
 ## Desktop and service trials
+
+0.17 was exercised on macOS and Windows 11 x64 in Zotero 10.0.11. Native fixtures covered multiple matching groups, long labels, explicit choice, cancellation and isolation. The two-account pilot used a dedicated test group, a temporary HTTPS forward for the application and receipt, and real Baidu Netdisk storage through OpenList. Each desktop automatically published two small files and retrieved the other pair separately. The original five papers passed SHA-256 verification on both devices. Timing measures retrieval into empty local paths, excluding rendering. Remote cache state and bandwidth affect results.
 
 For 0.16.1, the native Zotero installer loaded the public XPI on macOS and a separately exported test-group XPI on Windows 11 x64. The two signed-in test profiles used separate copies of their local data. Windows submitted a new member request and macOS matched the copied verification text to the device before approval. Automatic receipt collection and restart preserved the grant. The test site used a temporary loopback HTTPS front end for application and receipt traffic to the live private test service. This did not exercise an Internet-facing enrollment gateway.
 

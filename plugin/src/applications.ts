@@ -77,6 +77,7 @@ async function api(h: Host, pending: Pending, action: 'apply' | 'status' | 'canc
     });
     if (!r.ok) {
       await r.body?.cancel().catch(() => {});
+      const retry = Number(r.headers?.get('Retry-After'));
       throw new GateError(
         (
           {
@@ -88,6 +89,7 @@ async function api(h: Host, pending: Pending, action: 'apply' | 'status' | 'canc
             429: 'application_limit',
           } as Record<number, string>
         )[r.status] ?? 'approval_offline',
+        Number.isSafeInteger(retry) && retry > 0 ? Math.min(3600, retry) * 1000 : undefined,
       );
     }
     const stream = r.body?.getReader();

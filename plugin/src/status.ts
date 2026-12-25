@@ -18,6 +18,7 @@ const messages: Record<string, string> = {
   bad_invitation: '请选择管理员提供的 .paperbridge 服务器设置或原始邀请文件。',
   new_package: '请选择一个尚未使用的 .xpi 文件名。',
   new_filename: '请使用新的 .paperbridge 文件名，以免覆盖已有文件。',
+  group_mismatch:'设置文件与所选群组不一致。请向该群组管理员索取正确的文件。',
   bad_server: '服务器设置不受支持或包含多余字段。请向管理员索取原始配置。',
   invalid_application: '请填写姓名、有效邮箱和申请身份。',
   verification_mismatch: '核对码不匹配。请通过已知联系方式与申请人本人核对。',

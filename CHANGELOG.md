@@ -1,5 +1,12 @@
 # PaperBridge changes
 
+## 0.17.0 · Group selection and faster startup
+
+- Match local Zotero memberships to private team profiles or opt-in group description markers. Verify the selected group again before submitting a request.
+- Check new applications after a short randomized delay, then reduce the polling rate. Failed requests back off and honor server retry hints.
+- Start the pinned connection earlier, let foreground reads take priority over the next index page, share concurrent opens of one attachment and use native SHA-256 verification when available.
+- Keep the 0.16 service, transfer limits and existing grants. No central group directory or extra server process is needed.
+
 ## 0.16.1 · Simpler setup
 
 - Export a single team installer from the owner device. The public package stays unconfigured.

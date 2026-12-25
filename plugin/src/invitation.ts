@@ -386,7 +386,17 @@ export function checkServerProfile(x: any): ServerProfile {
   }
   return x;
 }
-export function parseProfile(x: any): ServerProfile | Invitation {
+export type Directory = { kind: 'paperbridge-groups-v1'; groups: ServerProfile[] };
+export function checkDirectory(x: any): Directory {
+  if (x?.kind !== 'paperbridge-groups-v1' || Object.keys(x).sort().join() !== 'groups,kind' ||
+      !Array.isArray(x.groups) || !x.groups.length || x.groups.length > 16)
+    throw new GateError('bad_server');
+  const groups = Array.from(x.groups, checkServerProfile);
+  if (new Set(groups.map(s => s.groupId)).size !== groups.length) throw new GateError('bad_server');
+  return { kind: 'paperbridge-groups-v1', groups };
+}
+export function parseProfile(x: any): ServerProfile | Directory | Invitation {
+  if (x?.kind === 'paperbridge-groups-v1') return checkDirectory(x);
   return x?.kind === 'paperbridge-server-v2' ? checkServerProfile(x) : checkInvitation(x);
 }
 export async function chooseInvite(h: Host, win: any) {

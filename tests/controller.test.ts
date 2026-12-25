@@ -1745,3 +1745,22 @@ test('failed index persistence cannot advance the next device acknowledgement',a
   assert.equal(f.c.state.publicationCursors['test-space/123'],next);
   await f.c.stop();
 });
+
+test('overlapping reader and preview opens share one transfer, with no retained success or failure',async()=>{
+  const f=await p3Harness();
+  let n=0;
+  const download=f.c.transport.download;
+  f.c.transport.download=async(...args:any[])=>{
+    if(++n===1) throw new GateError('transport_failed');
+    return (download as any)(...args);
+  };
+  const opens=()=>Promise.allSettled([f.c.ensure(f.item),f.c.ensure(f.item)]);
+  assert.deepEqual((await opens()).map(r=>r.status),['rejected','rejected']);
+  assert.equal(n,1);
+  assert.deepEqual((await opens()).map(r=>r.status),['fulfilled','fulfilled']);
+  assert.equal(n,2);
+  assert.equal(f.calls(),1);
+  await writeFile(f.file,'changed');
+  await assert.rejects(f.c.ensure(f.item));
+  await f.c.stop();
+});

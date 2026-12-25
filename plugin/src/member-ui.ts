@@ -1,4 +1,4 @@
-import { suggestedContact, verificationText, parseVerification } from './join.ts';
+import { suggestedContact, verificationText, parseVerification, type GroupChoice } from './join.ts';
 import { usageView } from './usage.ts';
 import { parsePolicy, policyModes } from './policy.ts';
 import { GateError } from '../../shared/model.ts';
@@ -165,6 +165,25 @@ function layout(win: any, title: string, subtitle: string, size: number, onClose
   return { el, row, body, field, button, choose, close, warn, muted, primary, shade, top, heading, panel, done, message };
 }
 
+export function chooseGroup(win: any, choices: GroupChoice[]): Promise<GroupChoice | undefined> {
+  return new Promise((resolve) => {
+    const ui = layout(win, '选择群组', '只列出已加入且支持 PaperBridge 的群组。本机一次连接一个群组。', 476, () => resolve(undefined));
+    ui.body.id = 'paperbridge-choices';
+    for (const choice of choices) {
+      const pick = ui.button(ui.body, '', () => {
+        if (!ui.shade.isConnected) return;
+        resolve(choice);
+        ui.close();
+      }, 'display:grid;grid-template-columns:minmax(0,1fr);height:auto!important;min-height:72px;max-height:none!important;align-items:center;text-align:left;width:100%;padding:12px 14px;margin:8px 0;background:white;');
+      pick.setAttribute('data-group', choice.groupId);
+      ui.el(pick, 'span', choice.name, 'display:block;font-size:16px;line-height:23px;overflow-wrap:anywhere;');
+      ui.el(pick, 'span', '群组 ' + choice.groupId + ' · ' + (choice.server?.origin ?? '需要管理员提供的设置'),
+        'display:block;color:#536782;font-size:12px;font-weight:400;overflow-wrap:anywhere;');
+    }
+    ui.muted(ui.body, '没有看到目标群组？先在 Zotero 同步，或通过工具菜单导入管理员提供的设置。');
+  });
+}
+
 export function requestForm(
   win: any,
   server: ServerProfile,
@@ -288,7 +307,7 @@ export function progressPanel(win: any, h: Host, app: Application, action: (canc
     }
   },ui.primary+'width:100%;margin:14px 0 10px;');
   copy.id='paperbridge-copy';
-  muted(body, '请勿发到群里。可以关闭此窗口，审批通过后 Zotero 会自动连接。申请保留 7 天。');
+  muted(body, '请勿发到群里。可关闭此窗口，插件会自动检查审批结果。等待较久时可点「刷新进度」。申请保留 7 天。');
   const buttons = ui.row(body);
   buttons.style.marginTop = '18px';
   buttons.style.justifyContent = 'flex-end';

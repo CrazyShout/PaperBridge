@@ -149,6 +149,41 @@ async function startup({ rootURI }) {
       !find('panel') && !(await IOUtils.exists(PathUtils.join(profile, 'paperbridge', 'binding.json'))),
       'cancel-no-binding',
     );
+    const oldName = b.name;
+    b.name='VeryLongSharedGroupName'.repeat(4);
+    await b.saveTx();
+    const second = {...server,groupId:String(b.groupID),origin:'https://two.example.org'};
+    const directory = {kind:'paperbridge-groups-v1',groups:[server,second,{...server,groupId:'999000099'}]};
+    await IOUtils.writeJSON(source,directory);
+    const selection = first.connect(win);
+    await waitUntil(() => find('choices'));
+    const activeGroups = find('choices').querySelectorAll('button[data-group]');
+    check(activeGroups.length===2 && !find('choices').textContent.includes('999000099'),'only-synced-groups');
+    checkSetup('choose');
+    find('choices').querySelector('[data-group="999000002"]').click();
+    await waitUntil(() => find('submit'));
+    check(find('panel').textContent.includes('two.example.org') && find('panel').textContent.includes(b.name) &&
+      !find('panel').textContent.includes('join.example.org'),'selected-server-only');
+    find('panel').querySelector('button').click();
+    await selection;
+    check(!(await IOUtils.exists(PathUtils.join(profile,'paperbridge','request.json'))),'no-unrequested-application');
+    b.name=oldName;
+    await b.saveTx();
+    const previousDescription=a.description;
+    a.description='Team [PaperBridge] https://untrusted.example.org';
+    await a.saveTx();
+    const marked=first.connect(win,'quick');
+    await waitUntil(()=>find('choices'));
+    check(find('choices').querySelectorAll('button[data-group]').length===1 &&
+      !find('choices').textContent.includes('untrusted.example.org'),'marker-has-no-authority');
+    find('choices').querySelector('[data-group]').click();
+    await waitUntil(()=>find('submit'));
+    check(find('panel').textContent.includes(server.origin)&&!find('panel').textContent.includes(second.origin),'marker-pinned-to-import');
+    find('panel').querySelector('button').click();
+    await marked;
+    a.description=previousDescription;
+    await a.saveTx();
+    await IOUtils.writeJSON(source,server);
     await first.stop();
     check(!find('join'),'onboarding-cleanup');
     const cfg = {

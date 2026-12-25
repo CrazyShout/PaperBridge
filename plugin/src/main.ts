@@ -1,7 +1,7 @@
-import { packagedProfile } from './join.ts';
+import { groupChoices, packagedProfile, receiptDelay, type GroupSource } from './join.ts';
 import { includesType, policyModes } from './policy.ts';
 import { Application, names, storeReceipt, exportServer } from './applications.ts';
-import { stateLabel, requestForm, progressPanel, managePanel, closePanel } from './member-ui.ts';
+import { stateLabel, chooseGroup, requestForm, progressPanel, managePanel, closePanel } from './member-ui.ts';
 export { runKeygen } from './invitation.ts';
 import { addUpdateAction, watchHostUpdates } from './updates.ts';
 import { assertSupportedBuild } from './compatibility.ts';
@@ -50,6 +50,7 @@ export class Controller {
   private stateDir: string;
   private saveChain: Promise<unknown> = Promise.resolve();
   private transfers = new Transfers();
+  private opening = new Map<string, { item: any; path?: string; operation: Promise<string> }>();
   private activity: Activity;
   private observer: any;
   private notifierId: any;
@@ -267,6 +268,12 @@ export class Controller {
       'paperbridge',
     );
     if (this.config.daily) this.stopUpdateWatch = watchHostUpdates(this.h);
+    // Reuse one pinned session and the existing background index timer.
+    if (this.link && this.config.daily && !this.state.paused && !this.state.isolationFault &&
+        this.sameAccount() && this.scopedLibrary(z.Groups.getLibraryIDFromGroupID(Number(this.config.groupIds[0])))) {
+      // The queue or the first foreground request performs the actual handshake.
+      void Promise.resolve().then(() => this.running && this.sameAccount() ? this.link?.ensure() : undefined).catch(() => {});
+    }
     this.wakeQueue(1000);
   }
   // The observer only accepts marks placed on a local save in this controller.
@@ -442,13 +449,25 @@ export class Controller {
   async ensure(item: any): Promise<string> {
     this.live(item);
     const key = identityKey(this.identity(item));
+    const path = item.getFilePath?.();
+    const other = this.opening.get(key);
+    if (other && other.item === item && other.path === path) {
+      const result = await other.operation;
+      this.live(item);
+      if (key !== identityKey(this.identity(item)) || (path && result !== item.getFilePath()))
+        throw new GateError('path_changed');
+      return result;
+    }
     const progress = this.activity.begin(item.key, true);
+    const operation = this.transfers.run('read', key, () => {
+      if (key !== identityKey(this.identity(item))) throw new GateError('invalid_identity');
+      return this.ensureAndRecord(item, progress);
+    });
+    this.opening.set(key, {item, path, operation});
     try {
-      return await this.transfers.run('read', key, () => {
-        if (key !== identityKey(this.identity(item))) throw new GateError('invalid_identity');
-        return this.ensureAndRecord(item, progress);
-      });
+      return await operation;
     } finally {
+      if (this.opening.get(key)?.operation === operation) this.opening.delete(key);
       progress.finish();
     }
   }
@@ -461,7 +480,8 @@ export class Controller {
       progress.stage('检查本地');
       const path = await this.files.attachmentPath(item);
       // Verified cached data works offline. A conflict is sticky and needs explicit recovery.
-      if (this.state.manifests[key] && (await this.h.IOUtils.exists(path))) return this.verify(item);
+      const resident = await this.h.IOUtils.exists(path);
+      if (this.state.manifests[key] && resident) return this.verify(item);
       if (this.restartRequired) throw new GateError('restart_required');
       if (this.state.conflicts[key]) throw new GateError('local_content_changed');
       progress.stage('获取清单');
@@ -469,9 +489,9 @@ export class Controller {
       // A real download verifies a fresh grant and the pinned bytes on both ends.
       // In a daily library, an existing local file can be checked directly
       // against a previously authorized index row without an extra round trip.
-      if (this.config.daily && this.state.hints?.[key] && await this.h.IOUtils.exists(path))
+      if (this.config.daily && this.state.hints?.[key] && resident)
         return this.verify(item);
-      const indexed = this.transport instanceof Transport && !(await this.h.IOUtils.exists(path))
+      const indexed = this.transport instanceof Transport && !resident
         ? this.state.manifests[key] ?? this.state.hints?.[key] : undefined;
       let manifest: Manifest;
       try {
@@ -1121,7 +1141,11 @@ export class Controller {
           throw error;
         }
       }
-      await this.refreshIndex();
+      // Foreground opens keep the single read slot. Yield only the next page,
+      // not uploads, retry jobs or an already issued authorization request.
+      if (this.opening.size && this.config.daily && Date.now() >= this.indexAt)
+        this.indexAt = Date.now() + 2500;
+      else await this.refreshIndex();
       if (!this.running || this.restartRequired || !this.sameAccount()) return;
       if (Date.now() - this.lastReconcile >= 120000) await this.reconcile();
       if (this.state.paused || this.state.isolationFault || this.restartRequired) return;
@@ -1929,6 +1953,30 @@ export class Onboarding {
   private packaged?: ReturnType<typeof packagedProfile>;
   private packageError = false;
   private offered = false;
+  private rounds = 0;
+  private failures = 0;
+  private retryAt = 0;
+  private watch?: any;
+  private discover() {
+    const z = this.h.Zotero;
+    const user = String(z.Users.getCurrentUserID() || '');
+    if (!user || this.packageError) return [];
+    try { return groupChoices(this.h, user, this.packaged); }
+    catch { return []; } // Zotero may be rebuilding its groups cache after login.
+  }
+  private offer(win: any) {
+    if (this.offered || this.stopped || this.current || this.connecting || this.app.pending ||
+        this.app.current || !this.windows.has(win) || !this.h.Zotero.Users.getCurrentUserID() ||
+        win.document.getElementById('paperbridge-panel')) return;
+    // After a sync, surface the matching group without sending anything.
+    if (!this.discover().length && !(this.h.justInstalled && this.packaged)) return;
+    this.offered = true;
+    void this.connect(win, 'quick');
+  }
+  private unwatch() {
+    if (this.watch !== undefined) this.h.Zotero.Notifier.unregisterObserver(this.watch);
+    this.watch = undefined;
+  }
   private timer?: ReturnType<typeof setTimeout>;
   constructor(private h: Host) {
     this.app = new Application(h, () => !this.stopped && !this.current);
@@ -1943,13 +1991,15 @@ export class Onboarding {
     if (this.timer) this.h.clearTimeout(this.timer);
     this.timer = undefined;
     if (this.stopped || this.current || !this.app.pending || !this.windows.size) return;
+    const delay = this.app.current ? receiptDelay(this.rounds, this.failures) : 60000;
     this.timer = this.h.setTimeout(() => {
       const win = this.windows.keys().next().value;
       if (win && !this.connecting && this.app.current) void this.connect(win, 'auto');
       else this.tick();
-    }, 60000);
+    }, Math.max(this.retryAt - Date.now(), delay));
   }
   private labels() {
+    const choices = this.app.pending ? [] : this.discover();
     for (const w of this.windows.keys()) {
       const entry = w.document.getElementById('paperbridge-import');
       const status = w.document.getElementById('paperbridge-progress');
@@ -1958,7 +2008,7 @@ export class Onboarding {
         primary.disabled = this.connecting;
         primary.textContent = this.connecting ? '正在处理…' :
           this.app.pending ? (this.app.current ? stateLabel[this.app.current.status] : '切换回申请账号') :
-          (this.packaged ? '加入群组' : '连接群组');
+          (choices.length > 1 ? '选择群组' : this.packaged || choices.length ? '加入群组' : '连接群组');
         primary.title = 'PaperBridge · ' + primary.textContent;
       }
       const quick = w.document.getElementById('paperbridge-quick');
@@ -2002,7 +2052,7 @@ export class Onboarding {
         this.h.Services.prompt.alert(win,'PaperBridge','组内安装包的设置无效，请向管理员索取新包，或从工具菜单导入设置文件。');
         return;
       }
-      void this.connect(win, this.packaged ? 'quick' : 'start');
+      void this.connect(win, 'quick');
     };
     const toolbar = doc.getElementById('zotero-tabs-toolbar');
     if (toolbar) {
@@ -2036,13 +2086,17 @@ export class Onboarding {
     this.windows.set(win, menu);
     this.labels();
     this.tick();
-    if (!this.offered && this.h.justInstalled && this.packaged && !this.app.current && !this.app.pending) {
-      this.offered = true;
-      void Promise.resolve(this.h.Zotero.uiReadyPromise).then(() => {
-        if (!this.stopped && this.windows.has(win) && !this.connecting && !this.app.pending &&
-            this.h.Zotero.Users.getCurrentUserID() && !doc.getElementById('paperbridge-panel')) quickStart();
-      });
+    if (!this.current && this.watch === undefined) {
+      this.watch = this.h.Zotero.Notifier.registerObserver({
+        notify: (event: string, type: string) => {
+          if (this.current || this.stopped || (type === 'sync' && event !== 'finish')) return;
+          this.labels();
+          const first = this.windows.keys().next().value;
+          if (first && this.h.justInstalled && type === 'sync' && this.discover().length) this.offer(first);
+        },
+      }, ['group','sync'], 'paperbridge-discovery');
     }
+    if (this.h.justInstalled) void Promise.resolve(this.h.Zotero.uiReadyPromise).then(() => this.offer(win));
   }
   private show(win: any) {
     if (this.current || this.stopped || !this.app.current) return;
@@ -2073,28 +2127,54 @@ export class Onboarding {
       }
       let config: Config | undefined;
       if (action === 'start' || action === 'quick') {
-        const input = action === 'quick' ? this.packaged : await chooseInvite(this.h, win);
-        if (!input || this.stopped) return;
-        if (input.kind === 'paperbridge-server-v2') {
-          const user = String(z.Users.getCurrentUserID() || '');
-          if (!user) throw new GateError('sign_in_first');
-          let group;
-          try { group = boundGroup(this.h, user, input.groupId); }
-          catch (e) {
-            if (!(e instanceof GateError) || e.code!=='group_removed') throw e;
+        const user = String(z.Users.getCurrentUserID() || '');
+        const active = () => !this.stopped && this.windows.has(win) && String(z.Users.getCurrentUserID() || '') === user;
+        let source: GroupSource | undefined;
+        let chosenId: string | undefined;
+        if (action === 'quick') {
+          source = this.packaged;
+          if (!source) {
+            const choices = groupChoices(this.h, user);
+            if (choices.length) {
+              const choice = await chooseGroup(win, choices);
+              if (!choice || !active()) return;
+              chosenId = choice.groupId;
+            }
+          }
+        }
+        const input = source ?? await chooseInvite(this.h, win);
+        if (!input || !active()) return;
+        if (input.kind === 'paperbridge-invite-v1') {
+          if (chosenId && input.groupId !== chosenId) throw new GateError('group_mismatch');
+          if (this.app.pending) throw new GateError('pending_application');
+          config = await enrollDevice(this.h, win, input, active);
+        } else {
+          const choices = groupChoices(this.h, user, input);
+          if (chosenId && !choices.some(c => c.groupId === chosenId)) throw new GateError('group_mismatch');
+          if (!choices.length) {
             s.prompt.alert(win,'PaperBridge · 还没找到群组','请先接受 Zotero 群组邀请，再点右上角同步。看到群组后点顶部「'+
-              (this.packaged?'加入群组':'连接群组')+'」继续。群组编号 '+input.groupId+'。');
+              (this.packaged?'加入群组':'连接群组')+'」继续。' +
+              (input.kind === 'paperbridge-server-v2' ? '群组编号 '+input.groupId+'。' : '没有匹配的群组。'));
+            // A later sync may populate the group cache for the first time.
+            if (this.packaged === input) this.offered = false;
             return;
           }
-          const form = await requestForm(win, input, group, user, z.Users);
-          if (!form || this.stopped || !this.windows.has(win)) return;
-          boundGroup(this.h, user, input.groupId);
-          config = await this.app.submit(input, form);
-        } else {
-          if (this.app.pending) throw new GateError('pending_application');
-          config = await enrollDevice(this.h, win, input, () => !this.stopped);
+          const selected = chosenId ? choices.find(c => c.groupId === chosenId)
+            : choices.length === 1 ? choices[0] : await chooseGroup(win, choices);
+          if (!selected?.server || !active()) return;
+          const server = selected.server;
+          const group = boundGroup(this.h, user, server.groupId);
+          const form = await requestForm(win, server, group, user, z.Users);
+          if (!form || !active()) return;
+          boundGroup(this.h, user, server.groupId);
+          this.retryAt = this.rounds = this.failures = 0;
+          config = await this.app.submit(server, form);
         }
-      } else config = await this.app.poll(action === 'cancel');
+      } else {
+        config = await this.app.poll(action === 'cancel');
+        this.retryAt = this.failures = 0;
+        this.rounds = action === 'auto' ? this.rounds + 1 : 0;
+      }
       if (this.stopped) return;
       if (!config) {
         if (action !== 'auto') this.show(win);
@@ -2110,6 +2190,7 @@ export class Onboarding {
         return;
       }
       this.current = controller;
+      this.unwatch();
       const windows = [...this.windows.keys()];
       for (const w of windows) {
         closePanel(w);
@@ -2131,6 +2212,10 @@ export class Onboarding {
       if (action === 'auto') this.notify('申请已通过。' + text);
       else s.prompt.alert(win, 'PaperBridge', text);
     } catch (e) {
+      if (this.app.pending) {
+        this.failures++;
+        if (e instanceof GateError && e.retryAfterMs) this.retryAt = Date.now() + e.retryAfterMs;
+      }
       if (!this.stopped && action !== 'auto') {
         s.prompt.alert(
           win,
@@ -2151,9 +2236,14 @@ export class Onboarding {
     win.document.getElementById('paperbridge-join')?.remove();
     this.windows.get(win)?.remove();
     this.windows.delete(win);
+    if (!this.windows.size && this.timer) {
+      this.h.clearTimeout(this.timer);
+      this.timer = undefined;
+    }
   }
   async stop() {
     this.stopped = true;
+    this.unwatch();
     if (this.timer) this.h.clearTimeout(this.timer);
     for (const win of this.windows.keys()) this.detachWindow(win);
     await this.current?.stop();

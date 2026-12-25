@@ -77,3 +77,23 @@ test('100 MiB inclusive, oversize prompts the author before reading or retrying'
     assert.match(describeError('pdf_over_limit'), /100 MiB.*联系作者 Yunjiang XU.*说明/);
   } finally { await fd.close(); }
 });
+test('native digest reads just a prefix through JS and still rejects mutation, bad headers and invalid output', async t=>{
+  const root=await mkdtemp(path.join(tmpdir(),'pb-hash-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const file=path.join(root,'test.pdf'), bytes=Buffer.alloc(1024*1024,43);
+  bytes.write('%PDF-1.7');
+  await writeFile(file,bytes);
+  const h=host(), io=h.IOUtils, read=io.read, sha256=createHash('sha256').update(bytes).digest('hex');
+  let seen=0;
+  io.read=async(path:string,opts:any)=>{seen+=opts.maxBytes;return read(path,opts)};
+  io.computeHexDigest=async(path:string,kind:string)=>{assert.equal(path,file);assert.equal(kind,'sha256');return sha256};
+  const files=new Files(h,bytes.length);
+  assert.deepEqual(await files.digest(file),{sha256,sizeBytes:bytes.length});
+  assert.equal(seen,256);
+  io.computeHexDigest=async()=>null;
+  await assert.rejects(files.digest(file),/source_changing/);
+  io.computeHexDigest=async()=>{await writeFile(file,'%PDF-smaller');return sha256};
+  await assert.rejects(files.digest(file),/source_changing/);
+  await writeFile(file,'not-a-pdf');
+  await assert.rejects(files.digest(file),/not_pdf/);
+});

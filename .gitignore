@@ -111,3 +111,4 @@ tests/p1-live-driver.js
 *.local.json
 *.sqlite3
 *.conf
+!scripts/group_catalog.py
