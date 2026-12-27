@@ -8,6 +8,7 @@ import {
 } from '../../shared/model.ts';
 import { parsePolicy, type UploadPolicy } from './policy.ts';
 import type { Config, Host } from './host.ts';
+import { PairLink, receivePair, type ExtraLink } from './paired.ts';
 
 export type PublicationPage = { cursor: string; more: boolean; entries: Manifest[] };
 export type Membership = {
@@ -20,12 +21,16 @@ export type Membership = {
 };
 export type PackUpload = { source: string; path: string; manifest: Manifest; version: number; operationId: string };
 export type SessionInfo = {
+  activityFeed?: boolean;
   deviceStats?: boolean;
   smallPacks?: boolean;
   membership?: Membership;
   publicationIndex?: boolean;
   attachmentFormats?: string[];
   boundReads?: boolean;
+  sealedReads?: boolean;
+  gzipReads?: boolean;
+  pairedReads?: boolean;
   expiresAt?: number;
   previousTokenSha256?: string;
   maxBytes?: number;
@@ -51,6 +56,10 @@ const serviceErrors = new Set([
 ]);
 
 export class Transport {
+  private pair?: PairLink;
+  private third?: PairLink;
+  private boostUntil = 0;
+  private abortGeneration = 0;
   private active = new Set<AbortController>();
   private closed = false;
   private connection?: Promise<void>;
@@ -63,6 +72,7 @@ export class Transport {
     private h: Host,
     private config: Config,
     private beforeRequest?: () => Promise<void>,
+    createExtra?: (c: Config) => ExtraLink,
   ) {
     if (
       config.oneDrive !== undefined ||
@@ -89,6 +99,10 @@ export class Transport {
       throw new GateError('p1_requires_loopback');
     if (typeof config.sessionToken !== 'string' || !/^[a-f0-9]{64}$/.test(config.sessionToken))
       throw new GateError('needs_auth');
+    if (createExtra && beforeRequest && config.daily && config.relay && h.Services?.appinfo?.OS === 'WINNT') {
+      this.pair = new PairLink(h, config, createExtra);
+      this.third = new PairLink(h, config, createExtra, 2);
+    }
   }
   private base(i: Identity) {
     identityKey(i);
@@ -103,6 +117,7 @@ export class Transport {
     beforeSend?: () => void,
   ): Promise<T> {
     if (this.closed) throw new GateError('plugin_stopped');
+    const generation = this.abortGeneration;
     if (
       this.config.relay &&
       String(this.h.Zotero.Users.getCurrentUserID() || '') !== this.config.expectedUserId
@@ -111,6 +126,7 @@ export class Transport {
     if (this.beforeRequest) {
       await this.beforeRequest();
       if (this.closed) throw new GateError('plugin_stopped');
+      if (generation !== this.abortGeneration) throw new GateError('transport_failed');
       if (String(this.h.Zotero.Users.getCurrentUserID() || '') !== this.config.expectedUserId)
         throw new GateError('account_changed');
     }
@@ -177,10 +193,16 @@ export class Transport {
     }
   }
   abortActive() {
+    this.abortGeneration++;
+    this.pair?.abort();
+    this.boostUntil = 0;
+    this.third?.abort();
     for (const abort of this.active) abort.abort();
   }
   close() {
     this.closed = true;
+    this.pair?.close();
+    this.third?.close();
     this.abortActive();
   }
   async validateConnection(force = false): Promise<void> {
@@ -235,12 +257,17 @@ export class Transport {
           this.session = {
             ...(member ? { membership: member } : {}),
             ...(member && s.deviceStats === 1 ? { deviceStats: true } : {}),
+            ...(member && s.activityFeed === 1 ? { activityFeed:true } : {}),
             ...(member && s.smallPacks === 1 ? { smallPacks: true } : {}),
             publicationIndex: s.publicationIndex === 1,
             attachmentFormats: Array.isArray(s.attachmentFormats)
               ? s.attachmentFormats.filter(supportedType)
               : ['application/pdf'],
             boundReads: s.boundReads === 1,
+            ...(s.gzipReads === 1 && s.boundReads === 1 ? { gzipReads: true } : {}),
+            ...(s.pairedReads === 1 && s.boundReads === 1 && s.gzipReads === 1 && s.sealedReads === 1 &&
+              member ? { pairedReads: true } : {}),
+            ...(s.sealedReads === 1 && s.boundReads === 1 ? { sealedReads: true } : {}),
             expiresAt: s.expiresAt,
             previousTokenSha256: s.previousTokenSha256,
             maxBytes: s.maxBytes,
@@ -297,7 +324,33 @@ export class Transport {
       await reader.cancel().catch(() => {});
     }
   }
-  async changes(groupId: string, since: string): Promise<PublicationPage | undefined> {
+  async uploads(groupId: string, before = 0) {
+    await this.validateConnection();
+    if (!this.config.daily || !this.session?.activityFeed || this.session.membership?.groupId !== groupId ||
+        !this.config.groupIds.includes(groupId) || !/^[1-9][0-9]{0,14}$/.test(groupId) ||
+        !Number.isSafeInteger(before) || before < 0) throw new GateError('permission_denied');
+    const url = this.config.endpoint!.replace(/\/$/, '') + '/v1/groups/' + groupId + '/uploads?before=' + before;
+    return this.request(url, {}, async response => {
+      const page = await this.json(response);
+      if (page?.groupId !== groupId || !Array.isArray(page.uploads) || page.uploads.length > 24 ||
+          (page.next !== null && (!Number.isSafeInteger(page.next) || page.next <= 0 || (before && page.next >= before))))
+        throw new GateError('invalid_metadata');
+      const seen = new Set<string>();
+      const uploads = page.uploads.map((r:any) => {
+        if (!r || typeof r.userId !== 'string' || !/^[1-9][0-9]{0,14}$/.test(r.userId) ||
+            typeof r.attachmentKey !== 'string' || !/^[A-Z0-9]{8}$/.test(r.attachmentKey) ||
+            seen.has(r.attachmentKey) || !supportedType(r.mimeType) ||
+            !Number.isSafeInteger(r.sizeBytes) || r.sizeBytes < 8 ||
+            (r.at !== null && (!Number.isSafeInteger(r.at) || r.at < 1 || r.at > 8640000000000000)))
+          throw new GateError('invalid_metadata');
+        seen.add(r.attachmentKey);
+        return {userId:String(r.userId),attachmentKey:String(r.attachmentKey),at:r.at as number|null,
+          mimeType:String(r.mimeType),sizeBytes:Number(r.sizeBytes)};
+      });
+      return {uploads, next:page.next as number|null};
+    });
+  }
+  async changes(groupId: string, since: string, coverage?: string): Promise<PublicationPage | undefined> {
     const cursor = /^[a-f0-9]{24}\.(?:0|[1-9][0-9]{0,15})$/;
     if (
       !this.config.groupIds.includes(groupId) ||
@@ -311,7 +364,10 @@ export class Transport {
       this.config.endpoint!.replace(/\/$/, '') + '/v1/groups/' + groupId + '/changes?since=' + since;
     return this.request(
       url,
-      this.config.daily ? { headers: { 'X-PaperBridge-Formats': '2' } } : {},
+      this.config.daily ? { headers: { 'X-PaperBridge-Formats': '2',
+        ...(this.session.activityFeed && this.session.membership?.groupId === groupId &&
+          coverage && /^(0|[1-9]\d{0,6})\/(0|[1-9]\d{0,6})\/(0|[1-9]\d{0,6})$/.test(coverage)
+          ? {'X-PaperBridge-Coverage':coverage} : {}) } } : {},
       async (response) => {
         const page = await this.json(response);
         const ns = this.config.storageNamespace;
@@ -468,9 +524,43 @@ export class Transport {
     const headers: Record<string, string> = { 'X-PaperBridge-SHA256': m.sha256 };
     if (binding) headers['X-PaperBridge-Reader'] = binding;
     validateManifest(m, i, this.config.maxBytes);
+    const window = binding && this.session?.sealedReads && m.mimeType === 'application/pdf' &&
+      m.sizeBytes >= 131072 && m.sizeBytes <= 16 * 1024 * 1024 ? this.h.Zotero.getMainWindow() : undefined;
+    if (window?.crypto?.subtle) headers['X-PaperBridge-Sealed'] = '1';
+    // Avoid the CPU tradeoff on fast local links. Request only a supported
+    // transfer variant. Older servers and other attachment formats are unchanged.
+    if (this.session?.gzipReads && this.h.Services?.appinfo?.OS === 'WINNT' &&
+        headers['X-PaperBridge-Sealed'] && typeof window?.DecompressionStream === 'function')
+      headers['X-PaperBridge-Gzip'] = '1';
     this.lastServerTiming = undefined;
     this.lastCache = undefined;
+    const generation = this.abortGeneration;
+    const auxiliary = this.session?.pairedReads && headers['X-PaperBridge-Gzip'] ? this.pair : undefined;
+    // Never wait for SSH to start the main request. The relay can select
+    // the side only if it has already authenticated the matching offer.
+    const attempt = auxiliary?.begin(m.sizeBytes);
+    if (attempt) headers['X-PaperBridge-Pair'] = attempt.id;
+    const canBoost = auxiliary && this.third && this.active.size === 0 && m.sizeBytes >= 1048576;
+    if (canBoost) headers['X-PaperBridge-Boost'] = '1';
+    const extra = canBoost && attempt && auxiliary.readyForBoost && Date.now() < this.boostUntil
+      ? this.third?.begin(m.sizeBytes, this.boostUntil) : undefined;
+    if (extra) headers['X-PaperBridge-Third'] = extra.id;
+    let discarded = false;
+    let released = false;
+    const releaseExtra = () => {
+      if (!released) {
+        extra?.discard?.();
+        void extra?.ready.then(p=>p?.cancel());
+      }
+      released = true;
+    };
+    const discard = () => {
+      releaseExtra();
+      if (!discarded) void attempt?.ready.then(p => p?.cancel());
+      discarded = true;
+    };
     return this.request(this.base(i) + '/content', { headers }, async (r) => {
+      const started = Date.now();
       if (binding && r.headers.get('X-PaperBridge-Reader') !== binding) {
         this.session = undefined;
         await r.body?.cancel().catch(() => {});
@@ -479,11 +569,146 @@ export class Transport {
       const cache = r.headers.get('X-PaperBridge-Cache');
       if (cache === 'hit' || cache === 'miss' || cache === 'bypass' || cache === 'shared')
         this.lastCache = cache;
+      const gzip = r.headers.get('X-PaperBridge-Gzip');
+      const paired = r.headers.get('X-PaperBridge-Pair');
+      const third = r.headers.get('X-PaperBridge-Third');
+      if (third !== null && (!extra || paired === null || third !== extra.id)) {
+        await r.body?.cancel().catch(()=>{});
+        throw new GateError('invalid_metadata');
+      }
+      if (third === null) releaseExtra();
+      if (paired !== null && (!attempt || paired !== attempt.id || gzip !== '1' ||
+          r.headers.get('X-PaperBridge-Sealed') !== '1')) {
+        await r.body?.cancel().catch(() => {});
+        throw new GateError('invalid_metadata');
+      }
+      if (paired === null) discard();
+      const boost = canBoost && r.headers.get('X-PaperBridge-Boost') === '1';
+      if (canBoost && generation === this.abortGeneration) this.boostUntil = boost ? started + 10000 : 0;
+      let queuedBoost = false;
+      // Use the payload bytes from all active lanes. Progress percentages
+      // can include decompression, the trailer and a local file write.
+      let nextSample = 256 * 1024;
+      const observe = !third && auxiliary && m.sizeBytes >= 1048576
+        ? (bytes: number, elapsed: number) => {
+          if (generation !== this.abortGeneration || bytes < nextSample || elapsed <= 0) return;
+          nextSample = bytes + 128 * 1024;
+          if (!paired) auxiliary.sample(bytes, elapsed);
+          if (!boost || Date.now() >= this.boostUntil || this.active.size > 1) return;
+          // A slow miss can be limited by the provider. Don't warm a
+          // third SSH forward for a trickle from the cloud.
+          if ((cache === 'miss' || cache === 'bypass') && bytes * 1000 < elapsed * 768 * 1024) return;
+          if (auxiliary.readyForBoost) this.third?.sample(bytes, elapsed);
+          else if (!queuedBoost && auxiliary.opening && elapsed >= 210 && bytes * 1000 <= elapsed * 2.5 * 1048576) {
+            queuedBoost = true;
+            const lease = this.boostUntil;
+            void auxiliary.opening.then(() => {
+              if (generation === this.abortGeneration && auxiliary.readyForBoost &&
+                  this.boostUntil >= lease && Date.now() < lease && this.active.size <= 1)
+                this.third?.sample(bytes, elapsed);
+            });
+          }
+        } : undefined;
+      if (gzip !== null && (gzip !== '1' || !headers['X-PaperBridge-Gzip'] ||
+          (r.headers.has('X-PaperBridge-Sealed') ? r.headers.has('Content-Encoding') :
+            r.headers.get('Content-Encoding') !== 'gzip' || cache !== 'hit'))) {
+        await r.body?.cancel().catch(() => {});
+        throw new GateError('invalid_metadata');
+      }
+      if (r.headers.has('X-PaperBridge-Sealed')) {
+        if (!headers['X-PaperBridge-Sealed'] || r.headers.get('X-PaperBridge-Sealed') !== '1') {
+          await r.body?.cancel().catch(() => {});
+          throw new GateError('invalid_metadata');
+        }
+        const side = paired ? await attempt?.ready : undefined;
+        const more = third ? await extra?.ready : undefined;
+        if (generation !== this.abortGeneration || (paired && !side) || (third && !more)) {
+          await r.body?.cancel().catch(() => {});
+          throw new GateError('transport_failed');
+        }
+        this.lastServerTiming = await receiveSealed(this.h, window, r, m, destination, progress, gzip === '1',
+          side?.response, more?.response, observe);
+        return;
+      }
       const timing = r.headers.get('Server-Timing');
       if (timing && /^admit;dur=\d{1,8}, storage;dur=\d{1,8}, recheck;dur=\d{1,8}$/.test(timing))
         this.lastServerTiming = timing;
-      await receivePDF(this.h, r, m, destination, this.config.maxBytes, progress);
-    });
+      await receivePDF(this.h, r, m, destination, this.config.maxBytes, progress, gzip === '1', observe);
+    }).finally(discard);
+  }
+}
+
+// Only negotiated, size-capped PDFs enter this path. WebCrypto must verify
+// the entire message before creating a plaintext file. The existing install
+// path then independently checks the header, SHA-256, identity and path.
+async function receiveSealed(
+  h: Host, win: Window & typeof globalThis, r: Response, m: Manifest, destination: string,
+  progress?: (percent: number) => void, gzip = false, side?: Response, third?: Response,
+  observe?: (bytes: number, elapsed: number) => void,
+) {
+  const size = m.sizeBytes;
+  const length = size + 72 + (gzip ? 65536 : 0);
+  if (!r.body || (gzip ? r.headers.has('Content-Length') : r.headers.get('Content-Length') !== String(length))) {
+    await r.body?.cancel().catch(() => {});
+    throw new GateError('invalid_size');
+  }
+  const reader = side ? undefined : r.body.getReader();
+  const wire = new win.Uint8Array(length);
+  const start = Date.now();
+  let count = 0, last = -1;
+  try {
+    if (side) {
+      count = await receivePair(r,side,wire,n => {
+        observe?.(n, Date.now() - start);
+        const pct = Math.min(90, Math.floor(100 * n / length));
+        if (pct >= last + 5) { last = pct; progress?.(pct); }
+      },third);
+    } else for (;;) {
+      const { value, done } = await reader!.read();
+      if (done) break;
+      if (count + value.length > length) throw new GateError('invalid_size');
+      wire.set(value, count);
+      count += value.length;
+      observe?.(count - 72, Date.now() - start);
+      const pct = Math.min(gzip ? 90 : 99, Math.floor(100 * count / length));
+      if (pct >= last + 5) {
+        last = pct;
+        progress?.(pct);
+      }
+    }
+    if (count <= 72 || (!gzip && count !== length)) throw new GateError('incomplete_download');
+    const end = count - 72;
+    const times = new win.DataView(wire.buffer, end + 28, 12);
+    const timing = 'admit;dur=' + times.getUint32(0) + ', storage;dur=' + times.getUint32(4) +
+      ', recheck;dur=' + times.getUint32(8);
+    const iv = wire.slice(end, end + 12);
+    // WebCrypto expects the 16-byte authentication tag directly after the body.
+    wire.copyWithin(end, end + 12, end + 28);
+    const aad = new win.Uint8Array(32);
+    for (let i = 0; i < 32; i++) aad[i] = parseInt(m.sha256.slice(i * 2, i * 2 + 2), 16);
+    let plain: ArrayBuffer;
+    try {
+      const subtle = win.crypto.subtle;
+      const key = await subtle.importKey('raw', wire.subarray(end + 40, count), 'AES-GCM', false, ['decrypt']);
+      plain = await subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, wire.subarray(0, end + 16));
+    } catch {
+      throw new GateError('object_corrupt');
+    }
+    if (gzip) {
+      // Only authenticated bytes reach the inflater. The receiver limits
+      // uncompressed output to the exact manifest length while streaming.
+      const body = new win.Blob([plain]).stream().pipeThrough(new win.DecompressionStream('gzip'));
+      await receivePDF(h, new win.Response(body), m, destination, size,
+        pct => progress?.(last + Math.floor((100 - last) * pct / 100)), true);
+      return timing;
+    }
+    if (plain.byteLength !== size) throw new GateError('invalid_size');
+    await h.IOUtils.write(destination, new Uint8Array(plain), { mode: 'create' });
+    progress?.(100);
+    return timing;
+  } finally {
+    wire.fill(0, Math.max(0, count - 32), count);
+    await reader?.cancel().catch(() => {});
   }
 }
 
@@ -495,6 +720,7 @@ export async function receivePDF(
   maximum: number,
   progress?: (percent: number) => void,
   allowChunked = false,
+  observe?: (bytes: number, elapsed: number) => void,
 ) {
   if (!Number.isSafeInteger(m.sizeBytes) || m.sizeBytes < 8 || m.sizeBytes > maximum)
     throw new GateError('invalid_size');
@@ -504,16 +730,21 @@ export async function receivePDF(
     throw new GateError('invalid_size');
   }
   const reader = r.body.getReader();
+  const started = Date.now();
+  let local = 0;
   let written = 0,
     last = -1;
   try {
     await h.IOUtils.write(destination, new Uint8Array(), { mode: 'create' });
+    if (observe) local = Date.now() - started;
     // Coalesce small network chunks to reduce native file opens and IPC.
     const block = new Uint8Array(Math.min(256 * 1024, m.sizeBytes));
     let used = 0;
     const flush = async () => {
       if (!used) return;
+      const before = observe ? Date.now() : 0;
       await h.IOUtils.write(destination, block.subarray(0, used), { mode: 'append' });
+      if (observe) local += Date.now() - before;
       written += used;
       used = 0;
       const percent = Math.floor((written / m.sizeBytes) * 100);
@@ -527,6 +758,7 @@ export async function receivePDF(
       if (done) break;
       const total = written + used + value.length;
       if (total > m.sizeBytes || total > maximum) throw new GateError('invalid_size');
+      observe?.(total, Date.now() - started - local);
       for (let offset = 0; offset < value.length; ) {
         const count = Math.min(block.length - used, value.length - offset);
         block.set(value.subarray(offset, offset + count), used);

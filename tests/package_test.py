@@ -50,6 +50,18 @@ class PackageTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_path(name)
 
+    def test_openlist_overlay_only_contains_reviewed_sources(self):
+        overlay = Path(__file__).resolve().parents[1] / "deploy" / "openlist"
+        for name in ("README.md", "install.py", "driver.go", "transport.go",
+                     "driver_test.go", "transport_test.go", "flush_test.go", "promotion_test.go"):
+            relative = "deploy/openlist/" + name
+            check_path(relative)
+            check_content(relative, (overlay / name).read_bytes())
+        for name in ("data.db", "server.env", "test.json", "openlist-pb", "local.go",
+                     "access.txt", "tmp/driver.go", "other.py", "README-local.md"):
+            with self.assertRaises(ValueError):
+                check_path("deploy/openlist/" + name)
+
     def test_review_filter_does_not_echo_possible_bearers(self):
         for content in (b'{"sessionToken": "' + b'f'*64 + b'"}', b"-----BEGIN " + b"OPENSSH PRIVATE KEY-----",
                         b"https://example.invalid/doc.pdf?sign=" + b'f'*65):

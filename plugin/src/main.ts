@@ -1,7 +1,7 @@
 import { groupChoices, packagedProfile, receiptDelay, type GroupSource } from './join.ts';
 import { includesType, policyModes } from './policy.ts';
 import { Application, names, storeReceipt, exportServer } from './applications.ts';
-import { stateLabel, chooseGroup, requestForm, progressPanel, managePanel, closePanel } from './member-ui.ts';
+import { stateLabel, chooseGroup, requestForm, progressPanel, managePanel, uploadsPanel, closePanel } from './member-ui.ts';
 export { runKeygen } from './invitation.ts';
 import { addUpdateAction, watchHostUpdates } from './updates.ts';
 import { assertSupportedBuild } from './compatibility.ts';
@@ -63,6 +63,7 @@ export class Controller {
   private indexError = '';
   private indexGroup = 0;
   private indexAdded = 0;
+  private countAfter = 0;
   private restartRequired = false;
   private activeTasks() {
     return Object.entries(this.state.tasks)
@@ -91,7 +92,8 @@ export class Controller {
     this.files = new Files(h, config.maxBytes);
     if(config.daily)this.link = new MemberLink(h, config);
     this.transport = config.webDAV ? new Nutstore(h,config) : config.oneDrive?.cliFolder ? new CLIDrive(h, config)
-      : config.oneDrive ? new OneDrive(h, config) : new Transport(h, config, this.link ? ()=>this.link!.ensure() : undefined);
+      : config.oneDrive ? new OneDrive(h, config) : new Transport(h, config,
+        this.link ? ()=>this.link!.ensure() : undefined, this.link ? c=>new MemberLink(h,c) : undefined);
     this.stateDir = h.PathUtils.join(config.dataDir, config.daily ? 'paperbridge-' + config.profileId : 'group-cloud-sync');
     this.statePath = h.PathUtils.join(this.stateDir, 'state.json');
     this.state = state;
@@ -536,8 +538,10 @@ export class Controller {
         if (indexed) {
           this.state.manifests[key] = manifest;
           if (this.state.hints) delete this.state.hints[key];
-          await this.save();
         }
+        if (this.config.daily && manifest.mimeType === 'application/pdf')
+          (this.state.received ??= {})[key] = true;
+        if (indexed || this.state.received?.[key]) await this.save();
         downloaded = true;
         item._updateAttachmentStates(true);
         await this.h.Zotero.Notifier.trigger('refresh', 'item', [item.id]);
@@ -557,7 +561,14 @@ export class Controller {
         ready(task);
         await this.save();
       }
-      if (downloaded) progress.finish(true);
+      if (downloaded) {
+        progress.finish(true);
+        if (this.config.daily && this.transport instanceof Transport && this.transport.session?.activityFeed) {
+          this.countAfter = 0;
+          this.indexAt = Math.min(this.indexAt, Date.now() + 15000);
+          this.wakeQueue(15000);
+        }
+      }
       return path;
     } catch (error: any) {
       if (this.running && !this.restartRequired && this.sameAccount() && this.managed(item)) {
@@ -912,6 +923,42 @@ export class Controller {
     if (changed) await this.save();
     if (generation === this.dirtyGeneration) this.lastReconcile = Date.now();
   }
+  // Deduplicate by Zotero parent on this device only. Yield to foreground
+  // opens. Never send item IDs, file paths, titles or per-file flags.
+  private async localCoverage(group: string) {
+    const z = this.h.Zotero, lib = z.Groups.getLibraryIDFromGroupID(Number(group));
+    const live = () => this.running && this.sameAccount() && !this.state.isolationFault &&
+      !this.state.paused && !this.restartRequired && this.scopedLibrary(lib) && !this.opening.size;
+    if (!lib || !live()) return;
+    const total = new Set<string>(), present = new Set<string>(), received = new Set<string>();
+    const inspect = async (m:Manifest) => {
+      const item = await z.Items.getByLibraryAndKeyAsync(lib,m.attachmentKey);
+      if (!item || item.deleted || item.parentItem?.deleted || item.libraryID !== lib ||
+          !this.managed(item) || !item.isPDFAttachment?.()) return;
+      const id = item.parentItem?.key || m.parentItemKey || m.attachmentKey;
+      total.add(id);
+      const key = identityKey(m);
+      if (received.has(id) || this.state.conflicts[key]) return;
+      const path = await this.files.attachmentPath(item);
+      if (!await this.h.IOUtils.exists(path)) return;
+      const file = await this.h.IOUtils.stat(path);
+      if (file.type === 'regular' && file.size === m.sizeBytes) {
+        present.add(id);
+        if (this.state.received?.[key]) received.add(id);
+      }
+    };
+    let seen = 0;
+    for (const items of [this.state.manifests,this.state.hints ?? {}]) {
+      for (const m of Object.values(items)) {
+        if (m.mimeType !== 'application/pdf' || m.groupId !== group ||
+            m.storageNamespace !== this.config.storageNamespace) continue;
+        if (!live()) return;
+        if (++seen % 24 === 0) await new Promise<void>(resolve => this.h.setTimeout(resolve, 10));
+        try { await inspect(m); } catch { /* Inaccessible files do not count as present. */ }
+      }
+    }
+    if (live()) return present.size + '/' + total.size + '/' + received.size;
+  }
   private async refreshIndex() {
     if (!(this.transport instanceof Transport) || Date.now() < this.indexAt ||
         this.state.paused || this.state.isolationFault || this.restartRequired || !this.sameAccount()) return;
@@ -926,7 +973,14 @@ export class Controller {
     const since = this.state.publicationCursors?.[scope] ?? '0';
     this.indexAt = Date.now() + 120000;
     try {
-      const page = await this.transport.changes(group, since);
+      const count = this.config.daily && this.transport.session?.activityFeed &&
+        since !== '0' && !this.indexAdded && Date.now() >= this.countAfter;
+      const coverage = count ? await this.localCoverage(group) : undefined;
+      if (count && (!coverage || !this.running || !this.sameAccount() || this.opening.size)) {
+        this.indexAt = Date.now() + 15000;
+        return;
+      }
+      const page = await this.transport.changes(group, since, coverage);
       if (!page || !this.running || !this.sameAccount() || this.restartRequired ||
           this.state.paused || this.state.isolationFault || !this.h.Zotero.Groups.getLibraryIDFromGroupID(Number(group))) return;
       if (page.cursor !== since) {
@@ -954,6 +1008,8 @@ export class Controller {
         }
       }
       this.indexError = '';
+      if (page.cursor !== since) this.countAfter = 0;
+      else if (coverage) this.countAfter = Date.now() + 300000;
       this.indexAdded += page.entries.length;
       this.indexMessage = '附件索引 · 本次收到 ' + this.indexAdded + ' 条 · ' + (page.more ? '正在更新' : '已检查') + ' · 打开时下载';
       if (!page.more) {
@@ -962,7 +1018,11 @@ export class Controller {
       }
       // Acknowledge the final saved page on the next normal feed request.
       // Empty, unchanged pages keep the two-minute idle interval.
-      if (page.more || this.indexGroup ||
+      // A returning device may already have the last cursor before the
+      // handshake advertises coverage. Report on the next short tick.
+      const firstReport = this.config.daily && !coverage && !count && !this.countAfter &&
+        !!this.transport.session?.activityFeed && page.cursor !== '0';
+      if (page.more || this.indexGroup || firstReport ||
           (page.cursor !== since && this.config.daily && this.transport.session?.deviceStats))
         this.indexAt = Date.now() + 2500;
     } catch (e: any) {
@@ -1376,6 +1436,9 @@ export class Controller {
     const { text, summary, compact, warning, busy, retry: hasWork } = this.statusView();
     const member=this.membership();
     const admin=member?.role==='admin'||member?.role==='owner';
+    const historyAvailable = !!member && member.groupId === this.config.groupIds[0] &&
+      !this.restartRequired && this.transport instanceof Transport && !!this.transport.session?.activityFeed &&
+      this.scopedLibrary(this.h.Zotero.Groups.getLibraryIDFromGroupID(Number(member.groupId)));
     if(admin&&member?.pending&&member.notice&&member.notice!==this.lastNotice&&this.h.Zotero.ProgressWindow){
       this.lastNotice=member.notice;
       const alert=new this.h.Zotero.ProgressWindow({closeOnClick:true});
@@ -1396,7 +1459,10 @@ export class Controller {
       }
       const publish=doc.getElementById('zgcs-publish');
       if(this.config.daily && publish)publish.disabled=member?.role==='reader' || this.transport.session?.groups[0]?.write===false;
-      if(!admin && doc.getElementById('paperbridge-panel'))closePanel(win);
+      const history = doc.getElementById('paperbridge-uploads');
+      if (history) history.hidden = !historyAvailable;
+      const panel = doc.getElementById('paperbridge-panel');
+      if (panel && (panel.hasAttribute('data-uploads') ? !historyAvailable : !admin)) closePanel(win);
       const button = doc.getElementById('paperbridge-activity');
       if (button) {
         button.textContent = compact ? (this.config.daily ? 'PaperBridge · ' : 'PDF · ') + compact : 'PaperBridge';
@@ -1718,6 +1784,14 @@ export class Controller {
         };
         add('paperbridge-package','导出组内安装包…',()=>exportForGroup(true));
         add('paperbridge-export','导出通用服务器设置…',()=>exportForGroup(false),extra);
+        add('paperbridge-uploads','群组上传记录…',async()=>{
+          const group = c.config.groupIds[0];
+          const live = () => c.running && c.sameAccount() && !c.restartRequired &&
+            c.membership()?.groupId === group && !!transport.session?.activityFeed &&
+            c.scopedLibrary(c.h.Zotero.Groups.getLibraryIDFromGroupID(Number(group)));
+          if (!live()) throw new GateError('permission_denied');
+          await uploadsPanel(window,c.h,transport,group,live);
+        });
         add('paperbridge-manage','成员管理…',async()=>{
           const live=()=>c.running&&c.sameAccount()&&['admin','owner'].includes(c.membership()?.role??'');
           if(!live())throw new GateError('permission_denied');
@@ -1811,6 +1885,7 @@ export class Controller {
         });
       } else {
         add('paperbridge-index', '检查附件索引更新', async () => {
+          c.countAfter = 0;
           c.indexAt = 0;
           c.wakeQueue(0);
         },extra);

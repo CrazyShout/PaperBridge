@@ -99,16 +99,32 @@ export class Spool {
   }
 }
 
-export async function verifyStream(stream, expected, file, code = 'object_corrupt') {
+export async function verifyStream(stream, expected, file, code = 'object_corrupt', onWritten) {
   const hash = createHash('sha256');
   let bytes = 0;
   const magic = Buffer.alloc(256);
+  // Coalesce fragmented proxy responses. Publish a watermark only after
+  // a complete write, even when the final block is short.
+  const block = onWritten && file ? Buffer.allocUnsafe(128 * 1024) : null;
+  let used = 0;
   for await (const chunk of stream) {
     if (bytes + chunk.length > expected.sizeBytes) throw fail(503, code);
     if (bytes < magic.length) magic.set(chunk.subarray(0, magic.length - bytes), bytes);
     bytes += chunk.length;
     hash.update(chunk);
-    if (file) await file.writeFile(chunk);
+    if (block) {
+      for (let offset = 0; offset < chunk.length;) {
+        const n = Math.min(block.length - used, chunk.length - offset);
+        block.set(chunk.subarray(offset, offset + n), used);
+        offset += n;
+        used += n;
+        if (used === block.length || (bytes === expected.sizeBytes && offset === chunk.length)) {
+          await file.writeFile(block.subarray(0, used));
+          used = 0;
+          onWritten(bytes - chunk.length + offset);
+        }
+      }
+    } else if (file) await file.writeFile(chunk);
   }
   if (bytes !== expected.sizeBytes || !validPrefix(magic.subarray(0, bytes), expected.mimeType) || hash.digest('hex') !== expected.sha256)
     throw fail(503, code);

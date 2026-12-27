@@ -2,6 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { usageView } from '../plugin/src/usage.ts';
 const stats={version:1,now:Date.now(),total:40};
+test('coverage is independent of transfer count, missing reports are distinct from zero',()=>{
+  const progress=(present:number,total:number)=>usageView(stats,{...usage,coverage:{present,total,reported:stats.now}})?.coverage;
+  assert.equal(progress(3,4)?.percent,75);
+  assert.equal(progress(99,100)?.percent,99);
+  assert.equal(progress(0,4)?.percent,0);
+  assert.equal(progress(0,0)?.percent,null);
+  assert.equal(progress(5,4),null);
+  assert.equal(usageView(stats,usage)?.coverage,null);
+});
 const usage={seen:stats.now,checked:stats.now,indexed:32,uploads:1,upBytes:1024,
   downloads:10,downBytes:1048576,lastAt:stats.now,direction:'down',result:'ok'};
 test('status uses server time, separates a new device from idle and never guesses missing progress',()=>{

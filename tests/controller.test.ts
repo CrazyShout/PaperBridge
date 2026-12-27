@@ -1132,6 +1132,58 @@ test('asynchronous item load cannot revive a cancelled task or send for a switch
   }
 });
 
+test('coverage groups PDFs by paper, excludes trash, counts local copies once and stops on account change',async()=>{
+  const f=await p3Harness();
+  const c=f.c as any;
+  f.z.Libraries={get:()=>f.item.library};
+  const docs = ['ATTACH01','ATTACH02','ATTACH03','ATTACH04','ATTACH05'].map((attachmentKey,i)=>({
+    ...f.manifest,attachmentKey,parentItemKey:i<2?'PARENT01':null,
+    mimeType:i===4?'image/png':'application/pdf',
+  }));
+  f.z.Items.getByLibraryAndKeyAsync=async (_:any,key:string)=>({...f.item,key,deleted:key==='ATTACH04'});
+  c.state.hints=Object.fromEntries(docs.map(m=>[identityKey(m),m]));
+  f.h.IOUtils.stat=async()=>({type:'regular',size:f.manifest.sizeBytes});
+  c.files.attachmentPath=async (item:any)=>item.key;
+  f.h.IOUtils.exists=async (key:string)=>key!=='ATTACH03';
+  assert.equal(await c.localCoverage('123'),'1/2/0');
+  c.state.received={[identityKey(docs[1])]:true};
+  assert.equal(await c.localCoverage('123'),'1/2/1');
+  f.h.IOUtils.exists=async()=>false;
+  assert.equal(await c.localCoverage('123'),'0/2/0');
+  f.setUser('20');
+  assert.equal(await c.localCoverage('123'),undefined);
+  assert.equal(f.calls(),0);
+  await c.stop();
+});
+
+test('a caught-up returning desktop reports aggregate coverage after its first handshake',async()=>{
+  const f=await dailyHarness();
+  const c=f.c as any;
+  const key=c.config.storageNamespace+'/123';
+  const cursor='1'.repeat(24)+'.8';
+  c.state.publicationCursors={[key]:cursor};
+  const sent:string[]=[];
+  c.localCoverage=async()=>'2/5/1';
+  c.transport.changes=async(group:string,since:string,coverage?:string)=>{
+    assert.equal(group,'123');
+    assert.equal(since,cursor);
+    if(coverage)sent.push(coverage);
+    c.transport.session={activityFeed:true,deviceStats:true,groups:[{groupId:'123',write:true}]};
+    return {cursor,entries:[],more:false};
+  };
+  await c.refreshIndex();
+  assert.deepEqual(sent,[]);
+  assert.ok(c.indexAt<=Date.now()+2500);
+  c.indexAt=0;
+  await c.refreshIndex();
+  assert.deepEqual(sent,['2/5/1']);
+  assert.ok(c.indexAt>Date.now()+110000);
+  c.indexAt=0;
+  await c.refreshIndex();
+  assert.deepEqual(sent,['2/5/1']);
+  await c.stop();
+});
+
 test('publication hints do not prefetch, can skip one lookup and are promoted only after verification',async()=>{
   const f=await p3Harness();
   const cursor='a'.repeat(24)+'.1';

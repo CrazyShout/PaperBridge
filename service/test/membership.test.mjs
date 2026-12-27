@@ -5,6 +5,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Store } from '../store.mjs';
+import { DatabaseSync } from 'node:sqlite';
+import { deviceUsage, flushUsage } from '../usage.mjs';
 import { serverProfile } from '../membership.mjs';
 import { sha, fail, configCheck } from '../common.mjs';
 import { startService } from '../service.mjs';
@@ -424,6 +426,60 @@ test('switching off during readback blocks commit, stale and queued PUTs while m
 });
 
 const statsHeaders = {'X-PaperBridge-Stats':'1'};
+test('busy download statistics retry once per event, preserve newer activity and respect revocation',async t=>{
+  const f=await fixture(t);
+  const a=f.client();
+  await a.apply(); await a.decide();
+  const usage=deviceUsage(f.db,f.config,{owner:a.requestId,issuer:'7',userId:'8',groups:['123']});
+  const snapshot=()=>f.db.prepare('SELECT * FROM device_usage WHERE device_id=?').get(a.requestId);
+  const other=new DatabaseSync(path.join(f.config.stateDir,'manifest.sqlite'));
+  t.after(()=>other.close());
+  usage.connected();
+  other.exec('BEGIN IMMEDIATE');
+  try {
+    for(let i=0;i<8;i++)usage.downloaded(5042420);
+    assert.equal(snapshot().downloads,0);
+  } finally { other.exec('ROLLBACK'); }
+  usage.failed('up',{status:403});
+  await flushUsage(f.db);
+  assert.equal(snapshot().downloads,8);
+  assert.equal(snapshot().down_bytes,8*5042420);
+  assert.equal(snapshot().direction,'up');
+  assert.equal(snapshot().result,'permission');
+  other.exec('BEGIN IMMEDIATE');
+  try {usage.downloaded(15)} finally {other.exec('ROLLBACK')}
+  f.db.prepare('UPDATE invitations SET revoked=1 WHERE id=?').run(a.requestId);
+  await flushUsage(f.db);
+  assert.equal(snapshot(),undefined);
+});
+
+test('coverage is a current device aggregate and never a download log',async t=>{
+  const f=await fixture(t);
+  const a=f.client();
+  await a.apply(); await a.decide();
+  const read=async()=> (await f.http('manage',f.admin,{action:'list'},200,statsHeaders)).items[0].usage;
+  const changes=(token,cursor,value)=>f.http('groups/123/changes?since='+cursor,token,undefined,200,
+    {'X-PaperBridge-Coverage':value});
+  const {cursor}=await changes(a.token,'0','1/3/1');
+  assert.equal((await read()).coverage,null);
+  for (const v of ['3/2/1','1/4/2','0.5/1','5/8/DOC00001','01/8','-1/8','2/12345678'])
+    await changes(a.token,cursor,v);
+  assert.equal((await read()).coverage,null);
+  await changes(a.token,cursor,'3/8/2');
+  const r=await read();
+  assert.equal(r.coverage.present,3);
+  assert.equal(r.coverage.total,8);
+  assert.equal(r.coverage.received,2);
+  assert.equal(r.downloads,0);
+  await changes(a.token,cursor,'2/8/1');
+  assert.equal((await read()).coverage.present,2);
+  assert.deepEqual(f.db.prepare('PRAGMA table_info(device_coverage)').all().map(x=>x.name),
+    ['device_id','present','total','reported','received']);
+  await f.http('manage',a.token,{action:'list'},403,statsHeaders);
+  await a.decide('revoke');
+  assert.equal(f.db.prepare('SELECT count(*) n FROM device_coverage').get().n,0);
+  await f.http('groups/123/uploads?before=0',a.token,undefined,401);
+});
 test('device summaries are scoped to approved rows, web contacts and tokens never enter counters',async t=>{
   const f=await fixture(t);
   const a=f.client(), manager=f.client('9','admin'), pending=f.client('10');
@@ -440,6 +496,9 @@ test('device summaries are scoped to approved rows, web contacts and tokens neve
   assert.equal(root.legacy.length,1);
   assert.equal(root.legacy[0].role,'member');
   assert.equal(sub.legacy.length,0);
+  assert('ownerUsage' in root);
+  assert(!('ownerUsage' in sub));
+  assert(!('ownerUsage' in await f.manage(f.admin,{action:'list'})));
   assert(!sub.items.some(r=>r.id===manager.requestId));
   assert(!('usage' in root.items.find(d=>d.id===pending.requestId)));
   assert(user(sub).usage.seen>0 && !user(sub).usage.checked);

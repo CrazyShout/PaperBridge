@@ -96,6 +96,13 @@ export function configCheck(c) {
       c.warmRecent > 5)
   )
     throw fail(400, 'invalid_warm_count');
+  if (c.baiduExactReads !== undefined &&
+      (typeof c.baiduExactReads !== 'boolean' || (c.baiduExactReads && !c.lowMemory)))
+    throw fail(400, 'invalid_exact_reads');
+  if (c.warmLinks !== undefined &&
+      (!c.lowMemory || !c.autoRenewSponsor || !Number.isSafeInteger(c.warmLinks) ||
+        c.warmLinks < 0 || c.warmLinks > 12))
+    throw fail(400, 'invalid_warm_links');
   if (c.port !== undefined && (!Number.isInteger(c.port) || c.port < 0 || c.port > 65535))
     throw fail(400, 'invalid_port');
   if (
@@ -202,7 +209,8 @@ export async function safeFetch(fetcher, url, options, max, timeout = 15000) {
     const timer = setTimeout(() => controller.abort(), timeout);
     timer.unref?.();
     try {
-      const r = await fetcher(url, { ...options, redirect: 'error', signal: controller.signal });
+      const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
+      const r = await fetcher(url, { ...options, redirect: 'error', signal });
       if (r.status >= 300 && r.status < 400) {
         await r.body?.cancel();
         throw fail(503, 'upstream_redirect_rejected');

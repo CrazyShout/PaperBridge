@@ -14,7 +14,7 @@
 
 已授权设备升级后保留原绑定。通用版可识别简介带 `[PaperBridge]` 的已加入群组，仍需管理员提供的设置。也可直接从「工具 → PaperBridge → 导入服务器设置或邀请…」选择 `.paperbridge` 文件。一次连接一个群组，其余群组和个人文库沿用原设置。
 
-[下载 0.17.0 通用版](https://github.com/CrazyShout/PaperBridge/releases/download/v0.17.0/PaperBridge-0.17.0.xpi) · [公开稳定版](https://github.com/CrazyShout/PaperBridge/releases/latest) · [适用版本](docs/supported-builds.md) · [组员与管理员指南](docs/membership.zh-CN.md)
+[下载 0.18.0 通用版](https://github.com/CrazyShout/PaperBridge/releases/download/v0.18.0/PaperBridge-0.18.0.xpi) · [公开稳定版](https://github.com/CrazyShout/PaperBridge/releases/latest) · [适用版本](docs/supported-builds.md) · [组员与管理员指南](docs/membership.zh-CN.md)
 
 从 0.16.1 起，主管理员可以直接导出组内 XPI。仅在群组内分享，它包含服务器地址。公开安装包不含具体群组设置。
 
@@ -23,6 +23,12 @@
 **阅读**　展开条目，双击附件。插件只管理指定群组里的附件。个人文库和其他群组保留原同步设置。
 
 **发布**　确认群组开启自动上传后，在本机加入获准共享的 PDF、单文件 HTML 或 PNG、JPEG、GIF、WebP。仅本地新增的存储型附件参与排队。仅添加题录不会产生文件。历史附件或手动模式可用「发布所选附件…」。不支持的格式请保留原件。请勿分享个人回执或单人邀请。
+
+## 谁上传了附件，哪些设备已经下载
+
+升级插件和群组服务后，打开「工具 → PaperBridge → 群组上传记录…」，查看原始发布账号、时间和附件。点击「定位」可选中本机条目。早期记录缺少可靠时间时会明确标注。
+
+管理员在「成员管理… → 已授权」查看各设备的文献圆环。每篇论文只计一次，另列升级后由插件下载并保留的篇数。设备只上报汇总，不上报阅读清单。参见[统计说明](docs/membership.zh-CN.md)。
 
 ## How it works
 

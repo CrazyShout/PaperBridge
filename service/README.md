@@ -122,20 +122,37 @@ Devices depend on sponsor renewal. Renew the original enrollment before expiry, 
 
 ## Automatic renewal and read cache
 
-These three private configuration options are disabled by default. They apply to a single running service. Upgrade the SSH helper and management commands together with the service. Keep the original dedicated enrollment available to the operator for manual rotation.
+These private configuration options are disabled by default. They apply to a single running service. Upgrade the SSH helper and management commands together with the service. Keep the original dedicated enrollment available to the operator for manual rotation.
 
 ```json
 {
   "autoRenewSponsor": "ADMIN_NUMERIC_USER_ID",
   "readCacheBytes": 33554432,
-  "warmRecent": 5
+  "warmRecent": 5,
+  "warmLinks": 5
 }
 ```
 
 - `autoRenewSponsor` requires `memberPort` and exactly one matching non-restored enrollment. At startup and every six hours the service checks whether renewal is needed. On first activation and within seven days of expiry it requires a fresh check of the original Zotero identity, administrator role, private groups and enrolled rights. On success the server records a 30-day device authorization in SQLite. Failure cannot extend access. Already expired authorizations require manual recovery. Direct bearer expiry and one-use claim deadlines stay unchanged. `status` reports device sponsorship separately from direct sessions. A withdrawn device stays withdrawn. Stop the writer before manual key rotation or backup.
-- `readCacheBytes` requires low-memory mode and a staging budget of at least this amount plus one maximum file. The limit is 64 MiB, with at most 32 idle entries. Signed content is streamed through a private unlinked file and checked against the original manifest. An upload can reuse the verified cloud readback. Each use checks bytes again and obtains fresh authorization before sending the PDF. Idle entries yield to staging demand, expire within one hour of initial insertion and disappear on shutdown. Same-item waiters can reuse a larger file directly without keeping it idle. Queueing remains bounded to seven waiting and one active read. With the 100 MiB pilot and cache enabled the queue timeout is 180 seconds. A slow cloud can still cause a retry.
+- `readCacheBytes` requires low-memory mode and a staging budget of at least this amount plus one maximum file. The limit is 64 MiB, with at most 32 idle entries. Signed content is streamed through a private unlinked file and checked against the original manifest. An upload can reuse the verified cloud readback. Each use checks bytes again and obtains fresh authorization before sending the PDF. Idle entries yield to staging demand, expire within one hour of initial insertion and disappear on shutdown. Same-item waiters can reuse a larger file directly without keeping it idle. At most eight bound downloads are admitted, including a draining cache response and at most seven waiters. With the 100 MiB pilot and cache enabled the queue timeout is 180 seconds. A slow cloud can still cause a retry.
 - `warmRecent` optionally reads at most five recent committed publications on startup, limited to the cache budget. It needs the two preceding options. The service checks sponsor and attachment access first. It stops scheduling new reads when foreground traffic occupies the reader. A read already in progress can delay the next request. No desktop receives a PDF from this step. A user opening an older or evicted file still waits for storage. Previously verified original bytes may be available until eviction even if the upstream file is lost. Revoke access at the group or device level.
+- `warmLinks` is optional and defaults to zero. Set it to an integer from 0 through 12 on a low-memory OpenList relay with an automatically renewed sponsor. After startup body warming and at 15-minute intervals when idle, the service checks up to the configured number of recent standalone PDFs at least 128 KiB in size. It scans at most the last 1,024 publications, in publication order, skips bodies already cached and checks live administrator and item access before preparing a link. Each preparation uses a signed loopback HEAD without downloading a PDF. A busy pass stops and can retry at a later interval. Link preparation consumes provider and Zotero requests, and upstream cache reuse depends on the driver. Set it to zero to disable background preparation.
+- The relay keeps at most 64 opaque OpenList signatures in process memory for up to 59 minutes of reuse. Signatures are keyed by immutable object path. A verified foreground read with caching enabled can also populate this table. A cached signature rejected with HTTP 401, 403 or 404 triggers one fresh lookup before any body is accepted. Redirects remain forbidden. Each member still needs their own live grant. A prepared link does not count as a body cache hit.
 - `X-PaperBridge-Cache` reports `hit`, `miss`, `shared` or `bypass`. The storage phase includes local digest verification for a hit. A zero staging directory count excludes unlinked open descriptors. Monitor service memory including file cache and host available memory under load. See [operations](../docs/operations.md).
+
+### Adaptive memory use
+
+In low-memory mode, the relay checks available memory every second and on cache returns. It uses the least headroom reported by the process, the host and accessible Linux cgroup v2 limits. Each group, including parent slices, is measured against its own usage and the smaller of its high and hard limits. The configured cache size is always an upper bound. Setting it to zero still disables retention.
+
+| Headroom on descent | Additional idle limit | Headroom to relax one step |
+| --- | --- | --- |
+| Below 48 MiB | 24 MiB | 56 MiB |
+| Below 18 MiB | 8 MiB | 26 MiB |
+| Below 10 MiB | 0 | 18 MiB |
+
+The relay immediately evicts least recently used idle entries above the new limit. It keeps active reads charged to staging until they finish. The two tightest levels also suspend new response overlap. Below 36 MiB the relay cancels speculative work, including queued link preparation, background links and startup body warming. Interrupted startup work can resume when idle after at least five seconds at 44 MiB or more. Each increase in the idle limit also requires five seconds of sustained recovery. No system limits change.
+
+On Linux with 10 to under 80 MiB of headroom, returning a verified file of at least 256 KiB can release clean filesystem pages while retaining the descriptor. The optional GNU coreutils helper at `/usr/bin/dd` receives only an unlinked, service-owned file, uses a zero-block cache hint and runs at most once concurrently. The service still evicts idle entries if the hint is unsupported. Page release is advisory. Budget for active streams, process memory and storage services separately.
 
 ## Network and API
 
@@ -147,14 +164,114 @@ After enrollment use `Authorization: Bearer <service session>` and the exact loo
 | `GET /v1/session` | Official user, namespace, group grants, expiry and size cap. Direct rotations also include the previous token digest for continuity checks. |
 | `GET /v1/groups/<id>/items/<key>/metadata` | Checked key, version, parent and a boolean indicating official file metadata. An omitted `mimeType` means PDF. Other types are explicit. |
 | `GET /v1/groups/<id>/items/<key>` | Schema 1, immutable revision 1, or `404 not_published`. |
-| `GET /v1/groups/<id>/items/<key>/content` | Verified attachment with exact Content-Length. Missing committed bytes return `503 object_missing`. |
+| `GET /v1/groups/<id>/items/<key>/content` | Verified attachment with exact Content-Length for the default transfer or the negotiated format below. Missing committed bytes return `503 object_missing`. |
 | `PUT /v1/groups/<id>/items/<key>` | Stored attachment bytes, matching Content-Type, exact Content-Length, `X-Operation-ID` UUID, `X-Content-SHA256` and `X-Parent-Key`. The parent is empty for a top-level attachment. |
 
 A session can advertise `publicationIndex: 1` and `boundReads: 1`. Send `GET /v1/groups/<id>/changes?since=0` for the first page. Use the returned cursor for subsequent requests. Each response carries at most 24 filtered manifests, a cursor and a continuation flag. Empty pages may advance when candidates are no longer visible. The service allows two concurrent page checks. Bound attachment requests include `X-PaperBridge-Reader` (member ID, slash, namespace) and `X-PaperBridge-SHA256`. The bearer is still mandatory. The default wait limit is 20 seconds. See the cache section for the large-file pilot. The low-memory response reports separate admission, storage and recheck durations with `Server-Timing`, plus the waiting time with `X-PaperBridge-Queue-Ms`.
 
+### Group activity and coverage
+
+With `activityFeed: 1`, authenticated group devices can request `GET /v1/groups/<id>/uploads?before=0`. Use the returned positive `next` as the next exclusive upper bound until it is null. Visibility is checked for every page. Empty filtered pages may still have a continuation. Each entry carries the original uploader's Zotero ID, attachment key, MIME type, size and nullable server commit time in milliseconds. The result omits credentials, contact fields, names, cloud paths and download history.
+
+An up-to-date member may attach `X-PaperBridge-Coverage: present/total/received` to a changes request using its durable cursor. The server accepts bounded integer counts for the current device only when no later page exists. It stores a single latest snapshot per device. The owner’s own management response can also contain its current device summary in `ownerUsage`. This field is omitted for delegated administrators. These self-reported aggregates are advisory. Inform members before rollout. See the [member guide](../docs/membership.zh-CN.md).
+
+### Queued PDF downloads
+
+On a low-memory OpenList relay with a body cache, the scheduler re-evaluates the local manifest and cache expiry at each admission. It ranks bound requests with a matching digest in the following order.
+
+1. Cached files up to 2 MiB.
+2. Other cached files up to 8 MiB.
+3. Uncached files up to 2 MiB.
+4. Uncached files up to 4 MiB and larger cache hits.
+5. Other uncached files, followed by requests without a matching manifest and digest.
+
+When every waiter has a verified cache candidate, the relay prefers a different device from the last admission, then uses the size order above. This lets other members make progress when a single desktop queues several hits. A duplicate cannot borrow the file being sent. The rotation state is transient and the bypass limits below always take priority.
+
+Ties retain arrival order. An older request can be passed by at most two later admissions. Once it has waited eight seconds it cannot be passed again. This applies to every skipped waiter, even when an earlier response is still draining. The time limit governs priority and does not guarantee a start time. Disconnects remove pending requests. The original timeout and the ninth-request busy response still apply. Adjacent handoff of an oversized immutable file takes precedence and stays bound to the intended waiter.
+
+A first standalone PDF over 4 MiB that fits the cache and has neither a cached body nor a prepared signature can collect other arrivals for 50 ms. Later arrivals do not extend that timer. An active provider body is never interrupted for another reader. Clients cannot supply a priority or size. The service rechecks session, permission, manifest and integrity on the delivery path. Scheduling state is in memory and contains no reading history.
+
+With OpenList, low-memory mode and a nonzero `readCacheBytes`, each foreground turn can start at most one link preparation. Each waiter gets at most one attempt. If an attempt expires, the next turn can prepare another file even while that waiter remains queued. Only one preparation runs at a time. It targets a different, digest-pinned standalone PDF of at least 128 KiB that fits the cache. Duplicates, cached bodies, known signatures, packs and incompatible requests are skipped. Preparation reserves no queue position. The existing queue limit, timeouts and spool budget remain unchanged. Only one foreground download can read a provider body at a time.
+
+Once a digest-pinned cache hit or a completed provider read passes its own SHA-256 and live access checks, it may finish sending while a different bound request starts. This overlap is limited to one cache-eligible PDF up to 8 MiB, with at least 48 MiB of process-available memory and no pending uploads or index queries at handoff. The earlier descriptor stays charged to the spool until returned. A duplicate of that file cannot advance into a fresh cloud read. The next request performs all of its own checks. A ninth request receives the existing busy response.
+
+The waiting device checks the key, group and item sequentially using one of four Zotero slots. These checks can overlap the current reader's admission. When both readers need cold directory lookups, the waiting reader lets the foreground obtain its signature first. Its own lookup and signed HEAD can then overlap the foreground GET. The total preparation budget is eight seconds, including any handoff. The `warmLinks` setting controls the separate background scan.
+
+On admission a reader with sufficient headroom can finish its own pending lookup within 250 ms of handoff. Otherwise the relay cancels it. An interrupted HEAD can leave the completed lookup with that reader for the exact immutable object. An explicit HEAD rejection discards the hint. Neither path skips admission, integrity checks or the final online permission check. Queue preparation never starts a second provider body.
+
+### Recovering a stalled OpenList body
+
+For a digest-pinned standalone PDF on a bound low-memory connection, the relay monitors the response body from the local OpenList proxy. The watchdog starts after response headers arrive. Five seconds without a chunk, a premature end or a transient socket interruption can trigger recovery. Disk writes and downstream client waits do not count towards these timers.
+
+The relay can replace a working but persistently slow first response once. Two consecutive upstream read windows of at least 1.5 seconds each must contain at least three chunks each and both rates must be at most 640 KiB/s. At least 1 MiB must remain. At the faster observed rate, the remaining time must be at least five seconds and at least twice the initial signing and header time plus a two-second allowance. The eight-second check below 128 KiB/s with at least 256 KiB left also remains available.
+
+Both speed checks stop at the 2 MiB replay limit. They share the initial lookup and header retry budget and the backend's ten-second cooldown. On a memory-managed relay they require at least 28 MiB of headroom, no critical pressure, and no competing publication or feed. A replacement that stays slow continues without further rate-based restarts. A genuine disconnect can still use the remaining recovery allowance.
+
+The relay closes the old body, revalidates access online, obtains a new proxy signature and asks for the remaining bytes. It makes at most two recovery attempts under the existing transfer deadline. The initial lookup, all body requests and signature refreshes share that deadline. Each partial reply must match the requested byte range and original length. If a provider ignores Range, the relay can discard at most 2 MiB of duplicated prefix in total. A mismatched reply fails closed. The file must pass the original full SHA-256, type, length and final permission checks before delivery.
+
+Recovery preserves the original scratch reservation and in-memory hash state for one running download. It does not persist partial documents. A disconnected desktop, a closed Zotero process or a relay restart requires a new download. Upload verification, packed ranges, background warming and unbound clients keep their existing behavior. The watchdog does not address slow header lookup or transport from the relay to the desktop.
+
+### Negotiated PDF downloads
+
+When a low-memory OpenList service advertises `sealedReads: 1` and `boundReads: 1`, a client with WebCrypto may request `X-PaperBridge-Sealed: 1` on a bound, digest-pinned GET. Both sides restrict this to individual PDFs from 128 KiB through 16 MiB. An absent response marker means ordinary content. Shared reads, other sizes and older peers keep the existing transfer protocol. Cache hits use the ordinary body format unless gzip is separately negotiated.
+
+A sealed response without compression carries an exact length of file size plus 72 bytes. After the ciphertext come a 12-byte IV, a 16-byte authentication tag, three unsigned 32-bit big-endian timing values in milliseconds (admission, storage, recheck), and a fresh 32-byte key. The algorithm is AES-256-GCM with the manifest SHA-256 as 32 bytes of additional authenticated data. Timings are diagnostic only. Use the existing trusted SSH connection. This protocol offers no protection against disclosure of a complete response. Never log response bodies.
+
+The relay withholds the entire trailer until provider verification and live permission checks succeed. It checks the session again on key release and repeats the online check after a send stall longer than five seconds. Failure after the response begins closes the stream. The desktop discards incomplete or invalid responses, verifies the authenticated message before creating a temporary file, then performs normal SHA-256 verification. Device totals count file bytes only. The server keeps its original spool limit and one foreground provider read.
+
+When the server advertises `gzipReads: 1`, compatible Windows clients can also send `X-PaperBridge-Gzip: 1` on these requests. The matching response marker permits a chunked body. Cache hits use HTTP gzip when the client accepts it. For sealed reads, level-one gzip runs **before** encryption and the 72-byte trailer follows the ciphertext. The client limits the sealed payload to the pinned size plus 64 KiB and the trailer, authenticates before inflation and enforces the original exact length and digest after decompression. The relay charges original bytes, uses stream backpressure and does not keep extra compressed copies. Ordinary unmarked transfers retain their exact-length checks.
+
 Zotero calls are limited to `/keys/current`, group detail, bounded group item batches and group item detail under `https://api.zotero.org`. The key, membership, private group policy and item are checked independently. Read grants can be cached up to 60 seconds. Writes bypass the grant cache at admission and publication. A file download also rechecks authority after the provider read. Known denials invalidate cached grants for the key. A lost membership can still leave downloaded bytes on a device.
 
-Official responses are bounded to 1 MiB and 15 seconds. The authority limits concurrent upstream requests to four and observes `Backoff` and `Retry-After` delays. See [Zotero Web API rate limiting](https://www.zotero.org/support/dev/web_api/v3/basics#rate_limiting). Writes are serialized, up to eight admitted or queued. By default two content responses can be in progress. Low-memory mode permits one. An overloaded transfer returns `503 service_busy` and a retry hint.
+Official responses are bounded to 1 MiB and 15 seconds. The authority limits concurrent upstream requests to four and observes `Backoff` and `Retry-After` delays. See [Zotero Web API rate limiting](https://www.zotero.org/support/dev/web_api/v3/basics#rate_limiting). Writes are serialized, up to eight admitted or queued. By default two content responses can be in progress. Low-memory mode permits one foreground download plus the bounded cache overlap described above. An overloaded transfer returns `503 service_busy` and a retry hint.
+
+### Optional second Windows connection
+
+For negotiated member sessions with `pairedReads: 1`, the daily Windows client can open an additional pinned SSH forward to the same destination. It uses the next local loopback port and the existing device key. The local port must be available and distinct from the service port. The client starts the main GET immediately. It offers an auxiliary transfer at 4–16 MiB on a cold connection and from 3 MiB if a forward is ready or opening. The service can claim an authenticated offer at the first encrypted block of a miss or after live checks on a hit. Otherwise the client disposes of the unused offer while continuing on the primary. Cold setup has a five-second deadline. A ready forward gets 2.3 seconds to negotiate. Neither deadline blocks the primary GET. The third forward may start only after the second connects.
+
+Single-stream progress for supported PDFs from 1 MiB can trigger background SSH setup after at least 256 KiB and 210 ms at an estimated rate up to 3 MiB/s. A sample at or above 4 MiB/s suppresses offers for 30 seconds until a later slow sample. Sealed transfers sample payload bytes across the active lanes before decryption and decompression. Ordinary streams use bytes delivered by the browser and exclude file writes. The client keeps no file or account history for this estimate. A failed listener backs off for one minute. The second forward closes after 15 seconds idle.
+
+The relay can offer one device a 20-second lease for a third connection using `X-PaperBridge-Boost`. The client uses only the first ten seconds after receiving the grant. It waits for the second listener to connect and for a slow sample of at least 256 KiB over 210 ms or more, up to 2.5 MiB/s. On a cache miss or bypass it skips samples below 768 KiB/s because the provider may be limiting the transfer. A qualifying sample can refresh the eight-second idle timer without starting another process.
+
+On a subsequent 4–16 MiB transfer the client can offer an independent `X-PaperBridge-Third` ID while the third forward finishes an existing handshake. The authenticated request requires a successful pinned connection, a live grant and the same account. The main transfer proceeds immediately. A late handshake cannot send an unused offer after the main response has declined it. A capacity refusal on the third path backs off for three seconds. SSH failures retain the one-minute backoff.
+
+The extra forward uses the next local port after the second one. The relay checks the device, room for at least 28 MiB, pending work and queue state before granting, accepting and using the third path. It requires a matching second connection and an idle queue before splitting data. The total waiting socket cap stays at eight. Only an echoed third ID changes the stripe width. No additional cloud read, file buffer or VPS listener is used. Budget for SSH processes and socket memory outside the service cgroup.
+
+Rehashing a cache hit can briefly bring its clean file pages back into RAM. For a hit of at least 8 MiB with both authenticated offers waiting and 18 to under 30 MiB of headroom, the relay may request page release during the live permission check. It keeps exclusive ownership of the unlinked descriptor. It waits for both operations to finish, measures actual headroom again and uses the normal 28 MiB rule. A failed or unsupported page hint leaves the verified file usable. A pressure check failure suppresses the optional path.
+
+For a 3–16 MiB PDF the device offers a fresh 128-bit random hexadecimal `X-PaperBridge-Pair` on a bearer-authenticated `GET /v1/paired` with the auxiliary loopback Host. The server accepts one pending offer per device, eight in total, for up to 190 seconds. It echoes the identifier and sends 1,024 zero bytes so Gecko can resolve the response before the main GET begins. No document bytes are sent by the offer alone. The primary bound GET must present the same bearer and identifier and request gzip and sealing. If its response omits the identifier the client cancels the offer and uses the ordinary response.
+
+When the primary echoes the identifier, both cache hits and misses use one compressed, sealed stream. Consecutive 64 KiB blocks alternate between the primary and auxiliary responses, starting on the primary. Only the final block can be short. The full 72-byte trailer stays on the primary after its last block. The client strips and validates the auxiliary preamble, interleaves into its existing capped buffer and checks both lengths before authentication. A failed stream discards the transfer. No additional reader slot, spool reservation, cloud read or usage event is created by pairing.
+
+For compressed responses, one input buffer is reused only after the gzip write callback has finished. The output is drained concurrently. Cancellation wakes any producer waiting for a verified block. This applies to both checked cache entries and the sealed path. The link and range retry limits stay the same.
+
+### Optional exact PDF lookup for Baidu
+
+The [OpenList v4.2.9 overlay](../deploy/openlist/README.md) lets a loopback deployment locate one immutable PDF with a single metadata request. Enable it explicitly on one mount, namespace and group, then set `"baiduExactReads": true` in the private low-memory relay configuration. Keep the flag off on an ordinary installation. Members do not change Zotero settings. Both the relay and OpenList must opt in. A full read still passes through the signed proxy, a bounded scratch file, SHA-256 verification and the final live permission check.
+
+A foreground cold miss may overlap a single DNS lookup for the fixed redirect host with the metadata request when memory permits. Queued metadata, idle scans and retries never request this preparation. The existing header and body recovery budgets still apply. The optional read path does not change upload probes, the published manifest, packs or the client protocol.
+
+### Waiting for proxy headers
+
+For a bound foreground PDF the relay allows 3.8 seconds for a cold lookup, 2.6 seconds for a cold GET and 1.4 seconds for a GET with a verified link hint before considering a replacement. Lookup, response headers and sustained low speed share one proactive replacement under the original deadline and one ten-second cooldown per backend. A received response ends the pre-header retry window. A replacement requires memory headroom, a live client and renewed authorization. Recovery from a disconnected body remains separate. A speculative queue HEAD never consumes the foreground retry allowance.
+
+An idle link scan gives the first lookup and HEAD 5.4 seconds combined, with at most 3.4 seconds for the HEAD. Each timed-out entry in the configured window (at most twelve) can be revisited once, serially, with fresh authorization and a 6.8-second budget. A completed lookup can supply its short opaque signature for the second pass on that same object. The relay keeps no provider URLs and downloads no PDF bodies in this scan. A rejected or incomplete response cannot populate the shared signature cache. New foreground work and memory pressure take priority.
+
+With at least 48 MiB of headroom, the first pass can check the next candidate's live administrator and attachment permissions while waiting for the current HEAD. Only one sequential Zotero check runs ahead. No extra storage request starts until the previous one ends. The relay rechecks the sponsor lease and object at handoff. A foreground download, write or index query interrupts the link scan. A later idle scan can try again. The second pass stays serial.
+
+### Permission checks on small relays
+
+On low-memory relays the [official API transport](official-pool.mjs) negotiates HTTP/2 over verified TLS with `api.zotero.org`. Key, group and item checks can share one handshake. An old connection can finish its streams after GOAWAY while one new session handles new work. Server push and dynamic header compression tables are disabled. The transport marks the API key and path as sensitive. It limits the HTTP/2 session memory setting to 2 MiB, caps response bodies at 1 MiB and closes idle sessions after 30 seconds. The session setting does not cap overall process memory.
+
+If a valid TLS negotiation lacks HTTP/2, the relay uses its HTTPS agent with up to four sockets, three idle. It never downgrades on a certificate failure or replays a received response on another protocol. Both paths share one system address lookup and reuse its results for 30 seconds. A lookup still pending after 350 ms can start one additional lookup. Failed lookups are discarded.
+
+The relay checks the live key, group membership and attachment before releasing a download. A foreground GET still waiting for headers at 1.6 seconds can be cancelled and retried once within the original 15-second deadline. In a parallel check both companions must have completed successfully before cancelling the last request. This avoids retrying into shared congestion. On a reused HTTP/2 session the relay can act earlier after at least three successful timing samples for that request type. The early threshold is 1.5 times the smoothed header time with a floor of 500 ms for key and group checks or 680 ms for attachments. Thresholds of one second or more disable early recovery. The estimator retains three aggregate timings and capped sample counts.
+
+The relay stops the old attempt before rechecking the local session and reusing the same request slot. Only one recovery per authority may start in ten seconds. Saturation, insufficient headroom, disconnection, explicit backoff or a failed companion check suppress recovery. A replacement can cost time if the original is about to finish or the upstream remains slow.
+
+An isolated HTTP 502 or 504 during a parallel foreground read can use this same allowance. The relay discards the error body and waits up to 650 ms for the other two checks to succeed. It requires a live session, an unused recovery allowance, no `Retry-After` or `Backoff` header and enough memory. Only the failed GET can be repeated. All three checks must pass validation before delivery. Redirects, denials, throttling, malformed success responses, writes, sponsor checks and background work never qualify for this exception.
+
+On a relay with an adaptive memory budget, a bound device opening `GET /v1/session` can use the same allowance for a failed key or group GET. An HTTP 500, 502 or 504 without a backoff instruction can trigger one retry after 750 ms within the original 15-second deadline. The two checks run sequentially, so they do not use the attachment latency heuristic. A live device, matching session, idle transfer queue and at least 28 MiB of spare memory are required. If the retry fails or permissions change, the session check fails. A successful session check cannot replace the final live attachment check.
 
 ### Upload latency on low-memory relays
 

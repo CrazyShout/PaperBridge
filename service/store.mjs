@@ -100,6 +100,12 @@ export class Store {
           seq INTEGER PRIMARY KEY AUTOINCREMENT,
           group_id TEXT NOT NULL, identity TEXT NOT NULL UNIQUE);
         CREATE INDEX IF NOT EXISTS group_sequence ON publications(group_id,seq);
+        CREATE TABLE IF NOT EXISTS publication_times(
+          identity TEXT PRIMARY KEY REFERENCES manifests(identity) ON DELETE CASCADE,
+          committed_at INTEGER NOT NULL) WITHOUT ROWID;
+        CREATE TRIGGER IF NOT EXISTS stamp_publication AFTER INSERT ON manifests BEGIN
+          INSERT INTO publication_times VALUES(new.identity,CAST(unixepoch('subsec')*1000 AS INTEGER));
+        END;
         CREATE TRIGGER IF NOT EXISTS record_publication AFTER INSERT ON manifests BEGIN
           INSERT INTO publications(group_id,identity)
           VALUES(substr(new.identity,1,instr(new.identity,'/')-1),new.identity);
@@ -254,6 +260,17 @@ export class Store {
     const more = rows.length > 24;
     if (more) rows.pop();
     return { rows, cursor: tag + '.' + (rows.at(-1)?.seq ?? after), more };
+  }
+  recent(group, before) {
+    const rows = this.db.prepare(
+      `SELECT p.seq,p.identity,m.json,m.object,t.committed_at
+       FROM publications p JOIN manifests m ON p.identity=m.identity
+       LEFT JOIN publication_times t ON p.identity=t.identity
+       WHERE p.group_id=? AND p.seq<? ORDER BY p.seq DESC LIMIT 25`
+    ).all(group, before || Number.MAX_SAFE_INTEGER);
+    const more = rows.length > 24;
+    if (more) rows.pop();
+    return { rows, more };
   }
   operation(id) {
     return this.db.prepare('SELECT * FROM operations WHERE id=?').get(id);

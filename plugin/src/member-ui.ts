@@ -1,5 +1,5 @@
 import { suggestedContact, verificationText, parseVerification, type GroupChoice } from './join.ts';
-import { usageView } from './usage.ts';
+import { usageView, date, bytes } from './usage.ts';
 import { parsePolicy, policyModes } from './policy.ts';
 import { GateError } from '../../shared/model.ts';
 import { names, roles, validForm, type Contact, type Role, type Application } from './applications.ts';
@@ -326,6 +326,81 @@ export function progressPanel(win: any, h: Host, app: Application, action: (canc
     status.submitted ? '' : ui.primary,
   );
 }
+export async function uploadsPanel(win:any, h:Host, transport:Transport, group:string, live:()=>boolean) {
+  const ui = layout(win,'群组上传记录','最近发布的排在前面，时间按本机时区显示。',680,()=>{});
+  ui.shade.setAttribute('data-uploads','1');
+  ui.panel.style.boxSizing = 'border-box';
+  ui.panel.style.overflowWrap = 'anywhere';
+  ui.panel.style.padding = '20px clamp(14px, 3vw, 26px)';
+  ui.body.setAttribute('aria-live', 'polite');
+  const {el,body,button,muted} = ui;
+  const z = h.Zotero, lib = z.Groups.getLibraryIDFromGroupID(Number(group));
+  const ok = () => ui.shade.isConnected && live() && lib === z.Groups.getLibraryIDFromGroupID(Number(group));
+  const previous:number[] = [];
+  let busy = false;
+  async function load(before:number) {
+    if (!ok() || busy) return;
+    busy = true;
+    ui.warn('');
+    body.replaceChildren();
+    muted(body,'正在检查群组权限…');
+    try {
+      const page = await transport.uploads(group,before);
+      if (!ok()) return;
+      const list = win.document.createDocumentFragment();
+      const top = ui.row(list);
+      el(top,'strong',(z.Libraries.get(lib)?.name || '群组 ' + group) + ' · 第 ' +
+        (previous.length + 1) + ' 页','flex:1;min-width:116px;color:#415472;font-size:13px;');
+      if (previous.length) button(top,'上一页',()=>void load(previous.pop()!));
+      button(top,'刷新',()=>{ previous.length=0; void load(0); });
+      if (!page.uploads.length) muted(list,page.next ? '本页没有可见的附件。' : '没有更多可见的上传记录。');
+      for (const row of page.uploads) {
+        const item = await z.Items.getByLibraryAndKeyAsync(lib,row.attachmentKey);
+        if (!ok()) return;
+        const local = item && item.libraryID === lib && !item.deleted && !item.parentItem?.deleted ? item : null;
+        const title = local?.parentItem?.getField?.('title') || local?.getField?.('title') ||
+          local?.attachmentFilename || '附件 ' + row.attachmentKey;
+        const type = row.mimeType.split('/')[1].toUpperCase();
+        const card = el(list,'article','',
+          'border-top:1px solid #dde4ee;padding:15px 0;display:grid;gap:6px;overflow-wrap:anywhere;');
+        const rowTop = ui.row(card);
+        let name = '';
+        try {
+          name = row.userId === String(z.Users.getCurrentUserID()) ? '我' :
+            z.Users.getName?.(Number(row.userId)) || '';
+        } catch { /* ID remains authoritative. */ }
+        el(rowTop,'strong',(name ? name+' · ' : '')+'Zotero ID '+row.userId,
+          'flex:1;min-width:125px;font-size:13px;color:#164aa0;');
+        const stamp = muted(rowTop,row.at ? date(row.at,Date.now()) : '时间未记录');
+        if (row.at) stamp.title = new Date(row.at).toLocaleString();
+        el(card,'strong',title,'font-size:15px;line-height:1.45;color:#15253f;');
+        const footer = ui.row(card);
+        const label = local?.attachmentFilename || (local ? '附件 '+row.attachmentKey : '待同步到本机');
+        muted(footer,type+' · '+bytes(row.sizeBytes)+' · '+label).style.flex='1';
+        if (local && win.ZoteroPane?.selectItem) button(footer,'定位',()=>{
+          if (!ok() || local.deleted || local.parentItem?.deleted || local.libraryID !== lib) return;
+          ui.close();
+          void Promise.resolve(win.ZoteroPane.selectItem(local.id)).catch(()=>{});
+        });
+      }
+      if (page.next !== null) {
+        const next = page.next;
+        button(list,'下一页',()=>{ previous.push(before); void load(next); },ui.primary);
+      }
+      if (!ok()) return;
+      body.replaceChildren(list);
+      ui.panel.scrollTop = 0;
+    } catch (e) {
+      if (ok()) {
+        body.replaceChildren();
+        ui.warn(describeError(e instanceof GateError ? e.code : 'operation_failed'));
+        button(body,'重试',()=>void load(before));
+      }
+    } finally { busy = false; }
+  }
+  await load(0);
+}
+
 export async function managePanel(
   win: any,
   h: Host,
@@ -405,6 +480,12 @@ export async function managePanel(
     #paperbridge-panel .pb-admin .pb-metric {display:grid;align-content:start;gap:3px;color:var(--sub);font-size:12px;line-height:18px}
     #paperbridge-panel .pb-admin .pb-value {font-size:16px;line-height:23px;font-weight:650;color:var(--ink)}
     #paperbridge-panel .pb-admin .pb-live {color:#006b50}
+    #paperbridge-panel .pb-admin .pb-coverage {margin-top:15px;display:flex;align-items:center;gap:14px;
+      font-size:13px;color:var(--sub);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+    #paperbridge-panel .pb-admin .pb-ring {flex:none;width:56px;height:56px;border-radius:50%;display:grid;
+      place-items:center;font-size:13px;font-weight:700;color:#154eb4;background:
+      radial-gradient(closest-side,#fff 79%,transparent 81%),conic-gradient(#2064d9 var(--pct),#e5ecf6 0)}
+    #paperbridge-panel .pb-admin .pb-coverage strong {display:block;font-size:16px;color:var(--ink);line-height:24px}
     #paperbridge-panel .pb-admin .pb-metric:first-child .pb-value::before {content:"";display:inline-block;
       width:7px;height:7px;margin:0 7px 2px 0;border-radius:50%;background:#8a96a7}
     #paperbridge-panel .pb-admin .pb-metric:first-child .pb-live::before {background:currentColor}
@@ -495,6 +576,15 @@ export async function managePanel(
           all.push({id:d.id, userId:d.userId, name:'邀请设备', email:'早期邀请 · 由部署人员管理',
             legacy:true, requested:d.role, role:d.role, status:'approved', usage:d.usage});
         }
+      }
+      const me = transport.session?.membership;
+      // The pinned owner has no application row. Show its own report last
+      // without creating an approval, granting a role or offering actions.
+      if (list.stats?.version === 1 && list.role === 'owner' && me?.role === 'owner' &&
+          Object.hasOwn(list, 'ownerUsage') && !all.some(d=>d.id === me.deviceId)) {
+        all.push({id:me.deviceId, userId:String(h.Zotero.Users.getCurrentUserID()),
+          name:'我的设备', email:'当前 Zotero', status:'approved', ownerDevice:true, self:true,
+          requested:'admin', role:'admin', legacy:true, usage:list.ownerUsage});
       }
       if (initial && !all.some(d=>d.status==='pending') && all.some(d=>d.status==='approved')) tab='approved';
       initial=false;
@@ -660,12 +750,28 @@ export async function managePanel(
         if (!d.legacy) block(stamp, 'id', new Date(d.created).toLocaleString('zh-CN', {
           year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
         }));
-        block(head, 'role', (pending ? '申请' : '已授予') + ' · ' + names[role]);
+        block(head, 'role', d.ownerDevice ? names.owner : (pending ? '申请' : '已授予') + ' · ' + names[role]);
         if (!pending && list.stats?.version === 1) {
           const view = usageView(list.stats,d.usage);
           if (!view || view.empty) {
             block(card,'hint',view ? '尚未收到设备活动，等待下次连接。' : '设备统计暂不可用。').style.marginTop = '12px';
           } else {
+            const c = view.coverage;
+            const bar = block(card,'coverage');
+            if (c && c.percent !== null) {
+              const ring = block(bar,'ring',c.percent+'%');
+              ring.style.setProperty('--pct',c.percent+'%');
+              ring.setAttribute('role','progressbar');
+              ring.setAttribute('aria-label','该设备已有 PDF 的文献');
+              ring.setAttribute('aria-valuemin','0');
+              ring.setAttribute('aria-valuemax',String(c.total));
+              ring.setAttribute('aria-valuenow',String(c.present));
+              ring.setAttribute('aria-valuetext',c.present+' / '+c.total+' 篇');
+            }
+            const detail = el(bar,'div');
+            el(detail,'strong',c ? '该设备已有 '+c.present+' / '+c.total+' 篇' : '文献进度待上报');
+            block(detail,'hint',c ? (c.received === null ? '' : '其中插件下载 '+c.received+' 篇 · ') +
+              c.updated+' 更新' : '等待该设备升级到 0.18 或更高版本并完成索引检查');
             const metrics = block(card,'metrics');
             for (const [index, [label,value,detail]] of view.cells.entries()) {
               const cell = block(metrics,'metric');
@@ -753,7 +859,7 @@ export async function managePanel(
       }
       if (tab === 'approved' && items.length) {
         const note = list.stats?.version === 1
-          ? '在线表示近 5 分钟有活动，点刷新查看最新状态。索引显示设备确认的进度和最近检查时间。流量按成功传输的附件大小累计，下载以服务端发送完成为准。统计从服务升级后开始，不记录阅读明细。'
+          ? '圆环显示该设备已有 PDF 的文献比例，每篇只算一次。其中插件下载仅统计升级后下载且仍在本机的文献。累计下载含重复传输。只上报汇总，不记录阅读明细。在线表示近 5 分钟有活动。'
           : '升级到 0.16.0 或更高版本的服务后可查看设备统计。';
         block(content,'note',note + (list.legacyMore ? ' 早期邀请仅展示前 128 台设备。' : ''));
       }

@@ -9,6 +9,8 @@ export type State = {
   profileId: string;
   userId: string;
   manifests: Record<string, Manifest>;
+  // Local provenance only. Never send the identity map to the relay.
+  received?: Record<string,true>;
   tasks: Record<string, Task>;
   conflicts: Record<string, string>;
   isolationFault?: boolean;
@@ -113,6 +115,9 @@ export function validateState(state: State, config: Config, p: Host['PathUtils']
   )
     throw new GateError('invalid_state');
   if (state.userId !== config.expectedUserId) throw new GateError('account_changed');
+  if (state.received !== undefined && (!isRecord(state.received) ||
+      Object.entries(state.received).some(([k,v])=>v!==true || !Object.hasOwn(state.manifests,k))))
+    throw new GateError('invalid_state');
   if (!optionalBoolean(state.lastWrite)) throw new GateError('invalid_state');
   if (state.lastPolicy !== undefined) {
     if(!config.daily)throw new GateError('invalid_state');

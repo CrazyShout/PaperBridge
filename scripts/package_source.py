@@ -19,6 +19,7 @@ SPECIAL = {
 }
 SOURCE = re.compile(
     r"(?:brand/README\.md|docs/[A-Za-z0-9_.-]+\.md|deploy/(?:windows|macos)/[A-Za-z0-9_-]+\.(?:ps1|cmd|command|md)"
+    r"|deploy/openlist/(?:README\.md|install\.py|(?:driver|transport)(?:_test)?\.go|(?:flush|promotion)_test\.go)"
     r"|plugin/bootstrap\.js|(?:plugin/src|shared)/[\w.-]+\.ts|scripts/[\w.-]+\.(?:mjs|py)"
     r"|service/(?:README\.md|[\w.-]+\.mjs|test/[\w.-]+\.test\.mjs)"
     r"|tests/(?:README\.md|[\w.-]+\.(?:test\.(?:ts|mjs)|py)|native-(?:update|daily|distribution|host|loopback|onedrive|pair|restart|smoke)\.m?js|openlist-roundtrip\.mjs))",

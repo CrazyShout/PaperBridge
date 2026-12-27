@@ -8,13 +8,13 @@ const reasons = new Map(Object.entries({
 
 const count = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) >= 0;
 const time = (v: unknown) => count(v) && v > 0 && v <= 8640000000000000;
-function date(ms: number, now: number) {
+export function date(ms: number, now: number) {
   const d = new Date(ms);
   const pad = (x: number) => String(x).padStart(2,'0');
   const year = d.getFullYear() !== new Date(now).getFullYear() ? d.getFullYear() + '/' : '';
   return year + pad(d.getMonth()+1) + '/' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
 }
-function bytes(n: number) {
+export function bytes(n: number) {
   const units = ['B','KiB','MiB','GiB','TiB','PiB'];
   let unit = 0;
   while (n >= 1024 && unit < units.length-1) { unit++; n /= 1024; }
@@ -42,8 +42,14 @@ export function usageView(stats: any, u: any) {
     result += ' · ' + stamp(u.lastAt);
   }
   const online = stats.now >= u.seen && stats.now - u.seen <= 300000;
+  const c = u.coverage;
+  const coverage = c && count(c.present) && count(c.total) && c.present <= c.total &&
+      c.total <= 9999999 && time(c.reported) && c.reported <= stats.now
+    ? { present:c.present, total:c.total, updated:stamp(c.reported),
+        received:count(c.received) && c.received<=c.present ? c.received : null,
+        percent:c.total ? Math.floor(100*c.present/c.total) : null } : null;
   return {
-    empty: false as const, online, result, failed,
+    empty: false as const, online, result, failed, coverage,
     cells: [
       ['最近连接', online ? '在线' : '离线', stamp(u.seen)],
       ['索引进度', u.indexed === null ? '待同步' : u.indexed + ' / ' + stats.total,

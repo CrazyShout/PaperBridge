@@ -323,6 +323,7 @@ function view(store, c, manager, who, withUsage) {
   return {
     ...(metrics ? {
       stats: {version:1, now:metrics.now, total:metrics.total},
+      ...(manager === 'owner' ? { ownerUsage: metrics.read(m.adminDevice) } : {}),
       legacyMore: legacy.length>128,
       legacy: legacy.slice(0,128).map(d=>({
         id:d.id, userId:d.recipient, role:d.canwrite?'member':'reader', usage:metrics.read(d.id),

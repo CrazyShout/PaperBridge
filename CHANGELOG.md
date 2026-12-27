@@ -1,5 +1,14 @@
 # PaperBridge changes
 
+## 0.18.0 · Upload history, device progress and faster reads
+
+- Show authorized members who first published a visible attachment, its local title and its recorded publication time. Keep unknown times explicit.
+- Show administrators a progress ring for distinct papers with a local PDF on each device. Separate plugin downloads from pre-existing copies. Report counts only.
+- Prioritize foreground reads, bound provider and membership retries, and resume verified partial transfers. Adapt Windows connections to observed demand.
+- Share a bounded queue across up to eight reads. Reclaim idle cache space and pause speculative work under memory pressure.
+- Add an optional exact-path PDF lookup for a scoped, signed OpenList v4.2.9 proxy. Keep existing uploads, download verification and default installations compatible.
+- Existing approvals, user libraries and group policies survive the upgrade. Upgrade the service for history and progress, then update the desktop plugin.
+
 ## 0.17.0 · Group selection and faster startup
 
 - Match local Zotero memberships to private team profiles or opt-in group description markers. Verify the selected group again before submitting a request.

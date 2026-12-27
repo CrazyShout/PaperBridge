@@ -227,6 +227,7 @@ async function startup({ rootURI }) {
       c.attachWindow(win);
       check(find('manage')?.hidden === true, 'admin-hidden-until-verified');
       check(find('export')?.hidden === true, 'profile-export-hidden');
+      check(find('uploads')?.hidden === true, 'history-hidden-until-verified');
       const membership = {
         groupId: '999000001',
         deviceId: cfg.profileId,
@@ -276,6 +277,7 @@ async function startup({ rootURI }) {
             items: items.map(i=>i.status==='pending' ? i : {...i,usage:{
               seen:Date.now(),checked:Date.now(),indexed:12,uploads:3,upBytes:1024,downloads:2,
               downBytes:2097152,lastAt:Date.now(),direction:'down',result:'cloud',
+              coverage:{present:3,total:4,received:2,reported:Date.now()-1000},
             }}),
           };
         if (data.action === 'policy') {
@@ -385,6 +387,10 @@ async function startup({ rootURI }) {
       check(metrics?.querySelectorAll('.pb-metric').length===4 &&
         ['在线','12 / 24','3 份','2 份','1 KiB','2 MiB','下载失败','网盘暂不可用']
           .every(label=>metrics.textContent.includes(label)),'private-device-summary');
+      const ring = find('panel').querySelector('.pb-ring');
+      check(ring?.textContent === '75%' && ring.getAttribute('aria-valuenow') === '3' &&
+        ring.getAttribute('aria-valuemax') === '4' && find('panel').textContent.includes('其中插件下载 2 篇'),
+        'distinct-local-papers');
       await inspectLayout('approved');
       button('撤销权限').click();
       await waitUntil(() => find('panel')?.textContent.includes('暂无已批准'));
@@ -457,6 +463,31 @@ async function startup({ rootURI }) {
       delete membership.pending;
       c.refreshStatus();
       check(find('manage').hidden && find('package').hidden && !find('panel'), 'admin-view-clears-after-role-change');
+      check(find('uploads').hidden, 'history-capability-required');
+      c.transport.session.activityFeed = true;
+      c.refreshStatus();
+      check(!find('uploads').hidden && find('manage').hidden, 'member-history-without-admin');
+      const originalUploads = c.transport.uploads;
+      c.transport.uploads = async (groupId,before) => {
+        if (groupId !== '999000001') throw Error('history-scope');
+        return {uploads:[{attachmentKey:'ATTACH01',userId:'900003',sizeBytes:2048,
+          at:before ? null : Date.now(),mimeType:'application/pdf'}],next:before ? null : 2};
+      };
+      find('uploads').dispatchEvent(new win.Event('command'));
+      await waitUntil(()=>find('panel')?.querySelector('article'));
+      check(find('panel')?.textContent.includes('Zotero ID 900003') &&
+        find('panel')?.textContent.includes('附件 ATTACH01') && !!button('下一页'), 'upload-history-entry');
+      await inspectLayout('uploads');
+      button('下一页').click();
+      await waitUntil(()=>find('panel')?.textContent.includes('时间未记录'));
+      check(!!button('上一页') && !button('下一页'), 'history-missing-time');
+      button('上一页').click();
+      await waitUntil(()=>button('下一页'));
+      check(!button('上一页') && !!button('下一页'),'history-back');
+      c.transport.session.activityFeed = false;
+      c.refreshStatus();
+      check(find('uploads').hidden && !find('panel'),'history-closes-after-capability-change');
+      c.transport.uploads = originalUploads;
       check(storage.getEnabledForLibrary(a.libraryID) === false, 'chosen-group-only');
       check(storage.getEnabledForLibrary(b.libraryID) === true, 'other-group-unchanged');
       check(storage.getEnabledForLibrary(pp) === before, 'personal-unchanged');

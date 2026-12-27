@@ -28,6 +28,8 @@ const allowed = new Set([
   'autoRenewSponsor',
   'readCacheBytes',
   'warmRecent',
+  'warmLinks',
+  'baiduExactReads',
   'standardHashes',
 ]);
 export async function loadConfig(file) {

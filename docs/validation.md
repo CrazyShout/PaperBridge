@@ -1,12 +1,14 @@
 # Verification scope
 
-Versions 0.12 through 0.17 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
+Versions 0.12 through 0.18 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
 
 ## Automated coverage
 
 The [test guide](../tests/README.md) describes the reproducible checks. They exercise permission changes, operator renewal, invitation replay, withdrawal, cache integrity, retry behavior, conflict handling, installation and packaging. The public build adds checks for deployment-specific storage and the forwarding username. Normal CI uses synthetic records, local HTTP listeners and simulated upstream services. No personal library or cloud credentials are required.
 
 ## Desktop and service trials
+
+The 0.18 desktop checks cover upload history visibility, pagination, missing dates, account changes and an administrator's progress ring. The live test uses two isolated desktop profiles, a test group, a temporary HTTPS application forward, real Zotero grants and Baidu storage. It checks automatic publication in both directions and downloads into empty local paths. Eight concurrent connections on two computers exercise scheduling separately from eight simulated identities. Timings end at local delivery, before PDF rendering. The optional OpenList changes are specific to version 4.2.9. See the [build and test procedure](../deploy/openlist/README.md).
 
 0.17 was exercised on macOS and Windows 11 x64 in Zotero 10.0.11. Native fixtures covered multiple matching groups, long labels, explicit choice, cancellation and isolation. The two-account pilot used a dedicated test group, a temporary HTTPS forward for the application and receipt, and real Baidu Netdisk storage through OpenList. Each desktop automatically published two small files and retrieved the other pair separately. The original five papers passed SHA-256 verification on both devices. Timing measures retrieval into empty local paths, excluding rendering. Remote cache state and bandwidth affect results.
 

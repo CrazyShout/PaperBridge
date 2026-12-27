@@ -1,17 +1,222 @@
+import { lookup } from 'node:dns';
+import { Agent, request } from 'node:https';
+import { OfficialPool } from './official-pool.mjs';
 import { stored } from './formats.mjs';
 import { safeFetch, fail, sha } from './common.mjs';
 const ORIGIN = 'https://api.zotero.org';
+// A single resolver entry belongs to this API origin, independent of grants.
+// Use the OS resolver and preserve its family, ordering and TLS hostname.
+// A slow lookup may use one spare system lookup, never another HTTP request.
+export function officialLookup(resolve = lookup, now = () => performance.now()) {
+  let cached, flight, pending = 0;
+  return function lookupOfficial(host, options, callback) {
+    if (host !== 'api.zotero.org') return queueMicrotask(() => callback(fail(400, 'invalid_official_path')));
+    const { family = 0, hints = 0, order, verbatim } = options;
+    const key = JSON.stringify([family, hints, order, verbatim]);
+    const deliver = rows => {
+      if (options.all) callback(null, rows.map(({ address, family }) => ({ address, family })));
+      else callback(null, rows[0].address, rows[0].family);
+    };
+    if (cached?.key === key && now() < cached.until) {
+      const rows = cached.rows;
+      return queueMicrotask(() => deliver(rows));
+    }
+    if (flight && flight.key !== key)
+      return queueMicrotask(() => callback(fail(503, 'resolver_busy')));
+    if (!flight) {
+      if (pending >= 2) return queueMicrotask(() => callback(fail(503, 'resolver_busy')));
+      const token = { key, ...Promise.withResolvers() };
+      flight = token;
+      let timer, active = 0;
+      const expiry = setTimeout(() => {
+        if (flight === token) {
+          flight = undefined;
+          token.reject(fail(503, 'resolver_timeout'));
+        }
+      }, 12000);
+      expiry.unref?.();
+      const start = () => {
+        if (token !== flight || pending >= 2) return;
+        pending++;
+        active++;
+        const done = (err, rows) => {
+          pending--;
+          active--;
+          if (token !== flight) return;
+          if ((err || !rows?.length) && active) return;
+          clearTimeout(timer);
+          clearTimeout(expiry);
+          flight = undefined;
+          if (err || !rows?.length) return token.reject(err || fail(503, 'resolver_empty'));
+          cached = { key, rows, until: now() + 30000 };
+          token.resolve(rows);
+        };
+        try { resolve(host, { ...options, all: true }, done); }
+        catch (e) { done(e); }
+      };
+      timer = setTimeout(start, 350);
+      timer.unref?.();
+      token.promise.then(deliver, callback);
+      start();
+    } else flight.promise.then(deliver, callback);
+  };
+}
+
+// The relay is long lived. Only the official API can use this pool.
+// Keep redirects disabled and let safeFetch enforce its normal body limit.
+function officialFetch(agent, url, { headers, signal }) {
+  return new Promise((resolve, reject) => {
+    const req = request(url, {
+      agent, headers: { ...headers, 'Accept-Encoding': 'identity' }, signal,
+    }, res => {
+      // Consume IncomingMessage directly with boundedBody's async iterator.
+      const body = {
+        [Symbol.asyncIterator]: () => res[Symbol.asyncIterator](),
+        async cancel() { if (!res.readableEnded) res.destroy(); },
+      };
+      const status = res.statusCode;
+      resolve({ status, ok: status >= 200 && status < 300,
+        headers: { get: name => res.headers[name.toLowerCase()] }, body });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
 export class ZoteroAuthority {
   constructor(config, { fetch: fetcher = globalThis.fetch, now = () => performance.now() } = {}) {
     this.groups = config.groups;
     this.closedMembershipGroups = config.closedMembershipGroups ?? [];
-    this.fetch = fetcher;
+    if (config.lowMemory && fetcher === globalThis.fetch) {
+      const lookup = officialLookup();
+      this.agent = new Agent({
+        lookup, keepAlive: true, scheduling: 'lifo', maxSockets: 4, maxTotalSockets: 4,
+        maxFreeSockets: 3, timeout: 30000, maxCachedSessions: 4,
+      });
+      this.pool = new OfficialPool(lookup, (url, init) => officialFetch(this.agent, url, init));
+      this.fetch = (url, init) => this.pool.fetch(url, init);
+    } else this.fetch = fetcher;
+    this.nextRecovery = 0;
+    // Three aggregate timings only. Never retain request paths, API keys,
+    // group or attachment identifiers for latency estimation.
+    this.headerTimes = Array.from({ length: 3 }, () => ({ samples: 0, ms: 0 }));
     this.now = now;
     this.cache = new Map();
     this.deferUntil = 0;
     this.throttles = 0;
     this.inFlight = 0;
     this.pendingGrants = new Map();
+  }
+  close() {
+    this.pool?.close();
+    this.agent?.destroy();
+  }
+  // A bound desktop checks its session before its first transfer. These
+  // two GETs are sequential: do not apply the parallel latency heuristic,
+  // and never manufacture a grant when the official API is unavailable.
+  async sessionHeaders(url, options, context) {
+    const reply = await this.fetch(url, options);
+    const clear = () => !options.signal.aborted && context.sessionLive() &&
+      this.now() >= this.deferUntil && this.inFlight < 4 && context.canRetry();
+    if (context.sessionRetried || ![500, 502, 504].includes(reply.status) || reply.headers.get('Backoff') != null ||
+        reply.headers.get('Retry-After') != null || this.now() < this.nextRecovery || !clear())
+      return reply;
+    // Reserve before yielding so simultaneous connections share one retry.
+    context.sessionRetried = true;
+    this.nextRecovery = this.now() + 10000;
+    await reply.body?.cancel();
+    options.signal.throwIfAborted();
+    const wait = Promise.withResolvers();
+    const timer = setTimeout(wait.resolve, 750);
+    options.signal.addEventListener('abort', wait.resolve, { once: true });
+    try { await wait.promise; }
+    finally {
+      clearTimeout(timer);
+      options.signal.removeEventListener('abort', wait.resolve);
+    }
+    options.signal.throwIfAborted();
+    await context.beforeNetwork();
+    if (!clear()) throw fail(503, 'authorization_unavailable');
+    return this.fetch(url, options);
+  }
+  // The recovery slot is shared by missing headers and an isolated
+  // gateway failure. Failed grants and explicit backoff always win.
+  async readHeaders(url, options, context, kind) {
+    const rate = this.headerTimes[kind];
+    const attempt = new AbortController();
+    const signal = AbortSignal.any([options.signal, attempt.signal]);
+    let sent, early, finished = false;
+    const allowed = () => {
+      const now = this.now();
+      return now >= this.nextRecovery && now >= this.deferUntil && !options.signal.aborted &&
+        context.valid() && this.inFlight < 4 && (!context.canRetry || context.canRetry());
+    };
+    const interrupt = () => {
+      if (finished || attempt.signal.aborted || !allowed()) return;
+      // Several late responses can indicate shared congestion.
+      if (context.triplet && context.completed() !== 2) return;
+      this.nextRecovery = this.now() + 10000;
+      attempt.abort();
+    };
+    const timer = setTimeout(interrupt, 1600);
+    timer.unref?.();
+    const onReused = () => {
+      if (finished || sent !== undefined) return;
+      sent = this.now();
+      if (rate.samples < 3 || sent < this.nextRecovery || !context.canRetry) return;
+      const delay = Math.max(kind === 2 ? 680 : 500, Math.ceil(rate.ms * 1.5));
+      if (delay >= 1000) return;
+      early = setTimeout(() => {
+        // Only replace the last outstanding leg of a healthy triplet.
+        // Reuse the multiplexed connection. Do not trade moderate
+        // variance for another handshake or retry on a draining session.
+        if (!context.triplet || (this.agent && !this.pool?.ready)) return;
+        interrupt();
+      }, delay);
+      early.unref?.();
+    };
+    let response;
+    try {
+      response = await this.fetch(url, { ...options, signal, onReused });
+      if (sent !== undefined && response.ok && !attempt.signal.aborted) {
+        const elapsed = Math.max(1, this.now() - sent);
+        rate.ms = rate.samples ? rate.ms * .8 + Math.min(elapsed, rate.ms * 2) * .2 : elapsed;
+        rate.samples = Math.min(3, rate.samples + 1);
+      }
+    } catch (error) {
+      if (!attempt.signal.aborted || options.signal.aborted) throw error;
+    } finally {
+      finished = true;
+      clearTimeout(early);
+      clearTimeout(timer);
+    }
+    if (response) {
+      // A gateway may fail before either companion has finished. Keep
+      // the original deadline and allow at most 650 ms for both results.
+      // Never retry a denial, redirect, rate limit or partial success.
+      if (!context.triplet || !context.canRetry || ![502,504].includes(response.status) ||
+          response.headers.get('Backoff') != null || response.headers.get('Retry-After') != null ||
+          !allowed() || context.gatewayPending) return response;
+      context.gatewayPending = true;
+      await response.body?.cancel();
+      if (context.completed() !== 2) {
+        const wait = Promise.withResolvers();
+        const stop = () => wait.resolve();
+        const timer = setTimeout(stop, 650);
+        options.signal.addEventListener('abort', stop, {once:true});
+        try { await Promise.race([context.companions.promise, wait.promise]); }
+        finally {
+          clearTimeout(timer);
+          options.signal.removeEventListener('abort', stop);
+        }
+      }
+      if (!allowed() || context.completed() !== 2) throw fail(503, 'authorization_unavailable');
+      this.nextRecovery = this.now() + 10000;
+    }
+    await context.beforeNetwork?.();
+    if (!context.valid() || this.now() < this.deferUntil || options.signal.aborted)
+      throw fail(503, 'authorization_unavailable');
+    return this.fetch(url, options);
   }
   async json(key, p, context = {}) {
     if (
@@ -27,10 +232,18 @@ export class ZoteroAuthority {
       });
     this.inFlight++;
     try {
+      const send = context.valid ? (url, opts) => this.readHeaders(url, opts, context,
+        p === '/keys/current' ? 0 : p.includes('/items/') ? 2 : 1)
+        : context.sessionLive ? (url, opts) => this.sessionHeaders(url, opts, context) : this.fetch;
       const r = await safeFetch(
-        this.fetch,
+        send,
         ORIGIN + p,
-        { headers: { 'Zotero-API-Key': key, 'Zotero-API-Version': '3', Accept: 'application/json' } },
+        { headers: { 'Zotero-API-Key': key, 'Zotero-API-Version': '3', Accept: 'application/json' },
+          signal: context.queueSignal, beforeSend: this.pool ? async () => {
+            await context.beforeNetwork?.();
+            if (this.now() < this.deferUntil || (context.valid && !context.valid()) ||
+                (context.sessionLive && !context.sessionLive())) throw fail(503,'authorization_unavailable');
+          } : undefined },
         1048576,
       );
       const seconds = (name) => {
@@ -38,7 +251,7 @@ export class ZoteroAuthority {
         return v && /^\d+$/.test(v) && Number.isSafeInteger(Number(v) * 1000) ? Number(v) : 0;
       };
       const backoff = seconds('Backoff');
-      const retry = r.status === 429 || r.status === 503 ? seconds('Retry-After') : 0;
+      const retry = [429,500,502,503,504].includes(r.status) ? seconds('Retry-After') : 0;
       if (r.status === 429) this.throttles = Math.min(6, this.throttles + 1);
       else if (r.ok) this.throttles = 0;
       const delay = Math.max(backoff, retry, r.status === 429 && !retry ? 2 ** this.throttles : 0);
@@ -46,8 +259,11 @@ export class ZoteroAuthority {
       if (!r.ok && delay) throw Object.assign(fail(503, 'authorization_backoff'), { retryAfter: delay });
       if (r.status === 401 || r.status === 403 || r.status === 404) throw fail(403, 'permission_denied');
       if (!r.ok) throw fail(503, 'authorization_unavailable');
-      return JSON.parse(r.bytes.toString());
+      const result = JSON.parse(r.bytes.toString());
+      context.completedLeg?.();
+      return result;
     } catch (e) {
+      context.failed?.();
       if (e.status === 403 || e.code === 'authorization_backoff') throw e;
       throw fail(503, 'authorization_unavailable');
     } finally {
@@ -108,7 +324,21 @@ export class ZoteroAuthority {
     )
       return cached.value;
     const active = this.pendingGrants.get(prefix) ?? new Set();
-    const request = { valid: true };
+    const request = { valid: true, failed: false, completed: 0 };
+    // Only the device-session endpoint opts into sequential recovery.
+    // Key renewal, membership changes, warming and writes keep their policy.
+    if (context.checkDeviceSession && context.issuer && context.recipient && item === null &&
+        !write && !context.batch && !context.requireAdmin && !context.includeMetadata &&
+        !context.queueSignal && context.beforeNetwork && context.canRetry)
+      context = { ...context, sessionLive: () => request.valid };
+    if (item && !write && !context.includeMetadata && !context.requireAdmin && !context.queueSignal &&
+        (context.fresh || context.boundRead))
+      context = {
+        ...context, valid: () => request.valid && !request.failed,
+        failed: () => { request.failed = true; context.companions?.resolve(); },
+        completed: () => request.completed,
+        completedLeg: () => { if (++request.completed === 2) context.companions?.resolve(); },
+      };
     active.add(request);
     this.pendingGrants.set(prefix, active);
     const startedAt = this.now();
@@ -118,11 +348,17 @@ export class ZoteroAuthority {
       // File transfers revalidate key, group and item against the same
       // official origin. Overlap independent lookups only with three free
       // slots. No file or grant is released until all three are validated.
-      const canOverlap = !!keys || (!!item && (!write || context.includeMetadata));
+      // A queued admission uses at most one of four slots. A foreground
+      // release can still check its key, group and item in parallel.
+      const canOverlap = !context.queueSignal && (!!keys || (!!item && (!write || context.includeMetadata)));
       const parallelCheck = canOverlap && this.inFlight <= 1 &&
         (context.includeMetadata || context.fresh || context.boundRead);
       let current, response, itemResponse;
       if (parallelCheck) {
+        if (context.valid) {
+          context.triplet = true;
+          context.companions = Promise.withResolvers();
+        }
         const reads = await Promise.allSettled(
           ['/keys/current', path, detail].map((p) => this.json(key, p, context)),
         );
@@ -226,6 +462,10 @@ export class ZoteroAuthority {
       return value;
     } catch (e) {
       if (e.code === 'authorization_changed') throw e;
+      // A cancelled hint is not evidence against another active request.
+      // A received denial must still invalidate grants even during handoff.
+      if (context.queueSignal?.aborted && (e === context.queueSignal.reason ||
+          e.code === 'authorization_unavailable')) throw e;
       for (const other of active) other.valid = false;
       for (const entry of this.cache.keys()) if (entry.startsWith(prefix)) this.cache.delete(entry);
       throw e;

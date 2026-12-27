@@ -30,7 +30,8 @@ export async function readSlice(extent, expected, context, file) {
     response = await new Promise((resolve, reject) => {
       const req = request(url, {
         headers: { Authorization: this.token, Range: 'bytes=' + offset + '-' + end },
-        signal: AbortSignal.timeout(60000),
+        signal: context.clientSignal ? AbortSignal.any([context.clientSignal, AbortSignal.timeout(60000)]) :
+          AbortSignal.timeout(60000),
       }, resolve);
       req.on('error', reject);
       req.end();

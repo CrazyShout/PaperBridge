@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { createCipheriv, randomBytes } from 'node:crypto';
 import { Transport } from '../plugin/src/transport.ts';
 
 const identity = { storageNamespace: 'test-space', groupId: '123', attachmentKey: 'ATTACH01' };
@@ -392,4 +393,409 @@ test('small transport chunks coalesce into bounded desktop writes', async () => 
     [0, 262144, 262144, 3],
   );
   assert.deepEqual(Buffer.concat(writes), bytes);
+});
+
+test('sealed desktop transport authenticates the entire response before writing', async () => {
+  const pdf = Buffer.alloc(145670, 35);
+  const m = {...manifest, sizeBytes: pdf.length};
+  const key = randomBytes(32), iv = randomBytes(12);
+  const enc = createCipheriv('aes-256-gcm', key, iv);
+  enc.setAAD(Buffer.from(m.sha256,'hex'));
+  const wire = Buffer.concat([enc.update(pdf), enc.final(), iv, enc.getAuthTag(), Buffer.alloc(12), key]);
+  let mode = 'ok';
+  const server = await listen((req,res) => {
+    res.setHeader('X-PaperBridge-Reader', '7/test-space');
+    if (mode === 'legacy') return res.end(pdf);
+    res.setHeader('X-PaperBridge-Sealed', '1');
+    const body = Buffer.from(wire);
+    if (mode === 'tamper') body[0] ^= 1;
+    if (mode === 'short') return res.end(body.subarray(0, pdf.length));
+    res.end(body);
+  });
+  const t = transport(server.url);
+  const writes = [];
+  t.h.IOUtils = {write:async (_, b) => writes.push(Buffer.from(b))};
+  t.h.Zotero.getMainWindow = () => globalThis;
+  t.config.maxBytes = 16 * 1024 * 1024;
+  t.session = { boundReads: true, sealedReads: true };
+  try {
+    await t.download(identity, m, 'temp');
+    assert.deepEqual(writes,[pdf]);
+    mode = 'short';
+    await assert.rejects(t.download(identity,m,'temp'),/invalid_size/);
+    mode = 'tamper';
+    await assert.rejects(t.download(identity,m,'temp'),/object_corrupt/);
+    mode = 'ok';
+    await assert.rejects(t.download(identity,{...m,sha256:'b'.repeat(64)},'temp'),/object_corrupt/);
+    t.session.sealedReads = false;
+    await assert.rejects(t.download(identity,m,'temp'),/invalid_metadata/);
+    assert.equal(writes.length,1);
+    mode = 'legacy';
+    await t.download(identity, m, 'temp');
+    assert.deepEqual(Buffer.concat(writes.slice(1)),pdf);
+  } finally {
+    t.close();
+    await server.close();
+  }
+});
+
+test('Windows negotiates gzip only with compatible peers and bounds authenticated decompression', async () => {
+  const {gzipSync} = await import('node:zlib');
+  const pdf = Buffer.alloc(258012,66);
+  const m = {...manifest,sizeBytes:pdf.length};
+  let mode='ok';
+  const server=await listen((req,res)=>{
+    res.setHeader('X-PaperBridge-Reader','7/test-space');
+    res.setHeader('X-PaperBridge-Gzip','1');
+    const data = gzipSync(mode==='long'?Buffer.concat([pdf,Buffer.of(1)]):pdf);
+    if (mode==='hit') {
+      res.setHeader('X-PaperBridge-Cache','hit');
+      res.setHeader('Content-Encoding','gzip');
+      res.write(data);res.end();return;
+    }
+    res.setHeader('X-PaperBridge-Sealed','1');
+    const key = randomBytes(32), iv = randomBytes(12);
+    const enc = createCipheriv('aes-256-gcm',key,iv);
+    enc.setAAD(Buffer.from(m.sha256,'hex'));
+    const wire = Buffer.concat([enc.update(data), enc.final(), iv, enc.getAuthTag(), Buffer.alloc(12), key]);
+    if(mode==='bad')wire[0]^=1;
+    res.write(wire);res.end();
+  });
+  const t = transport(server.url);
+  const writes=[];
+  t.h.IOUtils={write:async(_,b)=>writes.push(Buffer.from(b))};
+  t.h.Services={appinfo:{OS:'WINNT'}};
+  t.h.Zotero.getMainWindow=()=>globalThis;
+  t.config.maxBytes=16777216;
+  t.session={boundReads:true,sealedReads:true,gzipReads:true};
+  try {
+    await t.download(identity,m,'memory');
+    assert.deepEqual(Buffer.concat(writes),pdf);
+    writes.length=0;
+    mode='hit';
+    await t.download(identity,m,'memory');
+    assert.deepEqual(Buffer.concat(writes),pdf);
+    writes.length=0;
+    mode='bad';
+    await assert.rejects(t.download(identity,m,'memory'),/object_corrupt/);
+    assert.equal(writes.length,0);
+    mode='long';
+    await assert.rejects(t.download(identity,m,'memory'),/invalid_size/);
+    assert.ok(Buffer.concat(writes).length <= pdf.length);
+    mode='ok';
+    t.session.gzipReads=false;
+    await assert.rejects(t.download(identity,m,'memory'),/invalid_metadata/);
+  } finally { t.close();await server.close(); }
+});
+
+test('paired streams reconstruct bounded ciphertext across arbitrary chunk and trailer boundaries',async()=>{
+  const {receivePair}=await import('../plugin/src/paired.ts');
+  const response=(b)=>new Response(new ReadableStream({
+    start(c){for(let i=0;i<b.length;i+=37)c.enqueue(b.subarray(i,i+37));c.close();}
+  }));
+  for(const size of [1,100,65535,65536,65537,131072,301123]){
+    const body=randomBytes(size);
+    const trailer=randomBytes(72);
+    const chunks=[[],[]];
+    for(let i=0;i<body.length;i+=65536)chunks[(i>>16)%2].push(body.subarray(i,i+65536));
+    const dest=new Uint8Array(size+72);
+    const first=Buffer.concat([...chunks[0],trailer]), second=Buffer.concat([Buffer.alloc(1024),...chunks[1]]);
+    const n=await receivePair(response(first),response(second),dest,()=>{});
+    assert.equal(n,size+72);
+    assert.deepEqual(Buffer.from(dest),Buffer.concat([body,trailer]));
+    await assert.rejects(receivePair(response(first),response(second),new Uint8Array(size+71),()=>{}),/invalid_size/);
+  }
+  await assert.rejects(receivePair(response(randomBytes(74)),response(Buffer.alloc(1025)),new Uint8Array(100000),()=>{}),/incomplete_download/);
+  await assert.rejects(receivePair(response(randomBytes(74)),response(Buffer.of(1)),new Uint8Array(100000),()=>{}),/invalid_metadata/);
+});
+test('three lanes handle partial stripes and reject an incomplete or corrupt auxiliary preamble',async()=>{
+  const {receivePair}=await import('../plugin/src/paired.ts');
+  for (const size of [1,65537,131073,196608,483725]) {
+    const data=randomBytes(size), trailer=randomBytes(72), lanes=[[],[Buffer.alloc(1024)],[Buffer.alloc(1024)]];
+    for(let i=0;i<size;i+=65536)lanes[(i>>16)%3].push(data.subarray(i,i+65536));
+    lanes[0].push(trailer);
+    const [a,b,c]=lanes.map(l=>Buffer.concat(l)), target=new Uint8Array(size+72);
+    const get=(v)=>receivePair(new Response(a),new Response(b),target,()=>{},new Response(v));
+    assert.equal(await get(c),size+72);
+    assert.deepEqual(Buffer.from(target),Buffer.concat([data,trailer]));
+    await assert.rejects(get(Buffer.of(1)),/invalid_metadata/);
+    await assert.rejects(get(c.subarray(0,1023)),/incomplete_download/);
+  }
+});
+test('member upload history validates author, timestamps, page bounds and group before display',async()=>{
+  const t=transport('http://127.0.0.1:30000/');
+  t.config.daily=true;
+  const item={userId:'8',attachmentKey:'FILE0001',sizeBytes:100,at:null,mimeType:'application/pdf'};
+  const page={groupId:'123',uploads:[item],next:7};
+  let calls=0;
+  t.request=async(url,opts,consume)=>{
+    calls++;
+    assert.match(url,/groups\/123\/uploads\?before=9$/);
+    return consume(Response.json(page));
+  };
+  t.session={membership:{groupId:'123',role:'member'}};
+  await assert.rejects(t.uploads('123',9),/permission_denied/);
+  t.session.activityFeed=true;
+  await assert.rejects(t.uploads('456',9),/permission_denied/);
+  assert.equal(calls,0);
+  assert.deepEqual(await t.uploads('123',9),{uploads:[item],next:7});
+  page.next=9;
+  await assert.rejects(t.uploads('123',9),/invalid_metadata/);
+  page.next=null;
+  for(const change of [{userId:'name'},{at:-1},{attachmentKey:'../file'},{sizeBytes:'10'}]){
+    page.uploads=[{...item,...change}];
+    await assert.rejects(t.uploads('123',9),/invalid_metadata/);
+  }
+  t.close();
+});
+test('third lane never cold starts from begin or sends an offer without a lease',async t=>{
+  const {PairLink}=await import('../plugin/src/paired.ts');
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:200000});
+  const h={setTimeout,clearTimeout,Zotero:{getMainWindow:()=>globalThis,Users:{getCurrentUserID:()=>7}}};
+  const wait=Promise.withResolvers();
+  let opens=0;
+  const link=new PairLink(h,{daily:true,expectedUserId:'7',relay:{localPort:30000,remotePort:31000}},c=>{
+    assert.equal(c.endpoint,'http://127.0.0.1:30002/');
+    return {ensure:()=>{opens++;return wait.promise},close:async()=>{}};
+  },2);
+  assert.equal(link.begin(9000000),undefined);
+  assert.equal(link.begin(9000000,Date.now()+10000),undefined);
+  link.sample(1024*1024,700);
+  t.mock.timers.tick(2700);
+  assert.equal(link.readyForBoost,false);
+  assert.equal(link.begin(9000000),undefined);
+  assert.equal(opens,1);
+  wait.resolve();
+  await new Promise(r=>setImmediate(r));
+  assert.ok(link.readyForBoost);
+  assert.equal(link.begin(9000000),undefined);
+  assert.equal(link.begin(9000000,Date.now()),undefined);
+  t.mock.timers.tick(8001);
+  assert.equal(link.readyForBoost,false);
+  link.close();
+});
+
+for (const behavior of ['ready','discard','expired','aborted','switch','failed','busy']) {
+  test('an already warming third forward uses only its pinned handshake: '+behavior, async t=>{
+    const {PairLink}=await import('../plugin/src/paired.ts');
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:200000});
+    let user=7, opened=0, offers=0, closed=0;
+    const h={setTimeout,clearTimeout,Zotero:{getMainWindow:()=>globalThis,Users:{getCurrentUserID:()=>user}}};
+    const wait=Promise.withResolvers();
+    const link=new PairLink(h,{daily:true,expectedUserId:'7',relay:{localPort:30000,remotePort:31000}},c=>{
+      assert.equal(c.endpoint,'http://127.0.0.1:30002/');
+      return {ensure:()=>{opened++;return wait.promise;},close:async()=>{closed++;}};
+    },2);
+    t.after(()=>link.close());
+    t.mock.method(globalThis,'fetch',async(url,config)=>{
+      assert.equal(url,'http://127.0.0.1:30002/v1/paired');
+      offers++;
+      if (behavior==='busy') return new Response('',{status:503});
+      return new Response(new Uint8Array(1024), {headers:{'X-PaperBridge-Pair':config.headers['X-PaperBridge-Pair']}});
+    });
+    link.sample(1048576,700);
+    const lease=Date.now()+3000;
+    assert.equal(link.begin(4000000,lease),undefined);
+    const pending=link.begin(5042420,lease);
+    assert.ok(pending);
+    assert.equal(link.begin(5042420,lease),undefined);
+    assert.equal(offers,0);
+    assert.equal(opened,1);
+    if (behavior==='discard') pending.discard();
+    if (behavior==='expired') t.mock.timers.tick(3001);
+    if (behavior==='aborted') link.abort();
+    if (behavior==='switch') user=8;
+    if (behavior==='failed') wait.reject(Error('pinned handshake failed'));
+    else wait.resolve();
+    const result=await pending.ready;
+    assert.equal(offers,behavior==='ready'||behavior==='busy'?1:0);
+    assert.equal(!!result,behavior==='ready');
+    result?.cancel();
+    if (behavior==='busy') {
+      assert.equal(link.retryAt-Date.now(),3000);
+      assert.ok(link.readyForBoost);
+      assert.equal(link.begin(5042420,Date.now()+4000),undefined);
+    }
+    if (behavior==='failed') assert.equal(link.retryAt-Date.now(),60000);
+    link.close();
+    assert.equal(closed,1);
+  });
+}
+test('active slow samples renew one idle listener, fast paths and silence do not',async t=>{
+  const {PairLink}=await import('../plugin/src/paired.ts');
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:200000});
+  let opens=0;
+  const h={setTimeout,clearTimeout,Zotero:{getMainWindow:()=>globalThis,Users:{getCurrentUserID:()=>7}}};
+  const link=new PairLink(h,{daily:true,expectedUserId:'7',relay:{localPort:30000,remotePort:31000}},()=>{
+    return {ensure:async()=>{opens++;},close:async()=>{}};
+  },2);
+  link.sample(1048576,700);
+  await link.opening;
+  t.mock.timers.tick(7400);
+  link.sample(1048576,600);
+  t.mock.timers.tick(2300);
+  assert.equal(opens,1);
+  assert.ok(link.readyForBoost);
+  link.sample(2097152,400);
+  assert.equal(link.begin(5042420,Date.now()+1000),undefined);
+  t.mock.timers.tick(5701);
+  assert.equal(link.readyForBoost,false);
+  link.close();
+});
+
+test('slow storage, slow cloud and absent grants do not warm another SSH connection', async t=>{
+  let now=200000;
+  t.mock.method(Date,'now',()=>now);
+  for (const mode of ['disk','cloud','absent','other request','hit']) {
+    const client=transport('http://127.0.0.1:30000/');
+    const data=Buffer.alloc(1466863,5);
+    client.config.maxBytes=16777216;
+    client.h.Services={appinfo:{OS:'WINNT'}};
+    client.h.Zotero.getMainWindow=()=>globalThis;
+    client.h.IOUtils={write:async()=>{if(mode==='disk') now+=1250;}};
+    client.session={boundReads:true,sealedReads:true,gzipReads:true,pairedReads:true};
+    const samples=[];
+    client.pair={begin(){},readyForBoost:true,sample(){},abort(){},close(){}};
+    client.third={sample:(bytes,ms)=>samples.push([bytes,ms]),abort(){},close(){}};
+    if(mode==='other request')client.active.add(new AbortController());
+    client.request=async(url,opts,consume)=>{
+      const stream=new ReadableStream({pull(controller){
+        now+=mode==='disk'?0:3500;
+        controller.enqueue(data);
+        controller.close();
+      }},{highWaterMark:0});
+      assert.equal(!!opts.headers['X-PaperBridge-Boost'],mode!=='other request');
+      await consume(new Response(stream,{headers:{
+        'X-PaperBridge-Reader':'7/test-space','Content-Length':String(data.length),
+        'X-PaperBridge-Cache':mode==='cloud'?'miss':'hit',
+        ...mode==='absent'?{}:{'X-PaperBridge-Boost':'1'},
+      }}));
+    };
+    await client.download(identity,{...manifest,sizeBytes:data.length},'memory');
+    assert.deepEqual(samples,mode==='hit'?[[data.length,3500]]:[],mode);
+    client.close();
+  }
+});
+
+test('only a live slow sample can wake the third lane after the second listener becomes ready',async t=>{
+  for (const cancel of [false,true]) {
+    const client=transport('http://127.0.0.1:30000/');
+    const data=Buffer.alloc(1466863,5);
+    client.config.maxBytes=16777216;
+    client.h.Services={appinfo:{OS:'WINNT'}};
+    client.h.Zotero.getMainWindow=()=>globalThis;
+    client.h.IOUtils={write:async()=>{}};
+    client.session={boundReads:true,sealedReads:true,gzipReads:true,pairedReads:true};
+    const warm=Promise.withResolvers();
+    const samples=[];
+    let now=10000;
+    const clock=t.mock.method(Date,'now',()=>now);
+    client.pair={begin(){},readyForBoost:false,opening:warm.promise,sample(){},abort(){},close(){}};
+    client.third={sample:(...v)=>samples.push(v),abort(){},close(){}};
+    client.request=async(url,opts,consume)=>{
+      // Deliver on demand. A prefetched chunk during the initial empty
+      // file creation is deliberately excluded from the speed estimate.
+      const stream=new ReadableStream({pull(controller){
+        now+=900;
+        controller.enqueue(data);
+        controller.close();
+      }}, {highWaterMark:0});
+      await consume(new Response(stream,{headers:{
+        'X-PaperBridge-Reader':'7/test-space','X-PaperBridge-Boost':'1','Content-Length':String(data.length),
+      }}));
+    };
+    await client.download(identity,{...manifest,sizeBytes:data.length},'memory');
+    assert.equal(samples.length,0);
+    if(cancel) client.abortActive();
+    client.pair.readyForBoost=true;
+    warm.resolve();
+    await new Promise(r=>setImmediate(r));
+    assert.equal(samples.length,cancel?0:1);
+    clock.mock.restore();
+    client.close();
+  }
+});
+
+test('failed auxiliary listener never gets a bearer or blocks ordinary downloads',async()=>{
+  const {PairLink}=await import('../plugin/src/paired.ts');
+  let attempts=0;
+  const host={setTimeout,clearTimeout,Zotero:{getMainWindow:()=>globalThis,Users:{getCurrentUserID:()=>7}}};
+  const link=new PairLink(host,{daily:true,expectedUserId:'7',relay:{localPort:30000,remotePort:31000}},c=>{
+    assert.equal(c.endpoint,'http://127.0.0.1:30001/');
+    return {ensure:async()=>{attempts++;throw Error('port busy')},close:async()=>{}};
+  });
+  assert.equal(link.begin(3145728),undefined);
+  assert.equal(attempts,0);
+  assert.equal(await link.begin(4194304).ready,undefined);
+  assert.equal(link.begin(4194304),undefined);
+  assert.equal(attempts,1);
+  link.close();
+});
+
+test('aborting during the concurrent connection handshake cancels both before sending', async ctx=>{
+  const t=transport('http://127.0.0.1:30000/');
+  t.config.maxBytes=16777216;
+  t.h.Services={appinfo:{OS:'WINNT'}};
+  t.h.Zotero.getMainWindow=()=>globalThis;
+  t.session={boundReads:true,sealedReads:true,gzipReads:true,pairedReads:true};
+  const gate=Promise.withResolvers();
+  let sent=false;
+  ctx.mock.method(globalThis,'fetch',async()=>{sent=true;throw Error('unexpected request')});
+  t.pair={begin:()=>({id:'a'.repeat(32),ready:gate.promise}),abort:()=>gate.resolve(),close:()=>{}};
+  t.h.Zotero.Users={getCurrentUserID:()=>7};
+  t.beforeRequest=()=>gate.promise;
+  const job=t.download(identity,{...manifest,sizeBytes:4194304},'memory');
+  t.abortActive();
+  await assert.rejects(job,/transport_failed/);
+  assert.equal(sent,false);
+  t.close();
+});
+
+test('warm SSH only on slow foreground transfers, suppress fast paths and bound idle lifetime',async ctx=>{
+  const {PairLink}=await import('../plugin/src/paired.ts');
+  ctx.mock.timers.enable({apis:['setTimeout','Date'],now:200000});
+  const host={setTimeout,clearTimeout,Zotero:{getMainWindow:()=>globalThis,Users:{getCurrentUserID:()=>7}}};
+  let starts=0,closed=0;
+  const link=new PairLink(host,{expectedUserId:'7',daily:true,relay:{localPort:32000,remotePort:32010}},
+    ()=>({ensure:async()=>{starts++},close:async()=>{closed++}}));
+  link.sample(1024*1024,150);
+  assert.equal(link.begin(9000000),undefined);
+  link.sample(20000,800);
+  assert.equal(starts,0);
+  link.sample(1048576,800);
+  link.sample(1048576,900);
+  await new Promise(r=>setImmediate(r));
+  assert.equal(starts,1);
+  ctx.mock.timers.tick(15001);
+  assert.equal(closed,1);
+  assert.equal(link.begin(3300000),undefined);
+  link.sample(1048576,800);
+  link.abort();
+  assert.equal(closed,2);
+  link.close();
+  link.sample(1048576,1000);
+  assert.equal(starts,2);
+});
+
+test('a slow side never delays single-channel content, including late offer cleanup',async()=>{
+  const t=transport('http://127.0.0.1:30000/');
+  const data=Buffer.alloc(4194304,5);
+  t.config.maxBytes=16777216;
+  t.h.Services={appinfo:{OS:'WINNT'}};
+  t.h.Zotero.getMainWindow=()=>globalThis;
+  t.h.IOUtils={write:async()=>{}};
+  t.session={boundReads:true,sealedReads:true,gzipReads:true,pairedReads:true};
+  const gate=Promise.withResolvers();
+  let released=0;
+  const id='f'.repeat(32);
+  t.pair={begin:()=>({id,ready:gate.promise}),sample(){},abort(){},close(){}};
+  t.request=async(url,opts,consume)=>{
+    assert.equal(opts.headers['X-PaperBridge-Pair'],id);
+    await consume(new Response(data,{headers:{'Content-Length':String(data.length),'X-PaperBridge-Reader':'7/test-space'}}));
+  };
+  await t.download(identity,{...manifest,sizeBytes:data.length},'memory');
+  gate.resolve({cancel(){released++}});
+  await new Promise(r=>setImmediate(r));
+  assert.equal(released,1);
+  t.close();
 });

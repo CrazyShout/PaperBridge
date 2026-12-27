@@ -2,6 +2,14 @@
 
 This runbook assumes a trusted operator and the private directory from [service setup](../service/README.md). All paths passed to the CLI must be absolute. The host must have one current OpenList credential owner and one writer for each namespace. Use a dedicated test group until the release has passed a fresh authenticated exercise.
 
+## Upgrade an approval service to 0.18
+
+Back up the existing release, private configuration and database with the writer stopped. Keep the same namespace, membership and upload policy. Start the service before updating desktop clients. Confirm the session advertises `activityFeed: 1` on an approved device. The first start creates an insert trigger for publication timestamps and one small device coverage table. Older entries keep their original author and an unknown timestamp. The new tables can remain during a rollback. Keep the current database if writes or credential renewals have occurred since the backup.
+
+Tell members that visible publications include the original uploader and the first known commit time. Only the current aggregate of local PDF availability is shared with permitted administrators. Older clients do not send coverage. Keep request logging disabled and secure historical backups.
+
+The [Baidu read overlay](../deploy/openlist/README.md) is an independent opt-in. Use a fresh copy of the pinned upstream release with its matching frontend. Test the build on a single scoped mount before rolling it out. Keep the original executable and one active credential owner. Leave link and body preparation off until observing the actual shared memory limit. For rollback, remove the relay option before switching back to the stock executable.
+
 ## Optional device approvals on Baidu / OpenList (0.13)
 
 Use an isolated test instance first. Existing 0.12 deployments work without a `membership` block. Back up the private configuration, database, key material and service code. Record current grant and manifest counts. Keep the same namespace, storage mount, private listener and restricted SSH account. Do not restore an old database over newer uploads. The restore command invalidates grants, applications and sponsor leases.
