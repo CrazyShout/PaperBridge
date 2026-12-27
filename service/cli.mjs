@@ -8,6 +8,7 @@ import { startService, enroll, renew } from './service.mjs';
 import { serverProfile } from './membership.mjs';
 import { issue, revoke } from './invite.mjs';
 import { Store } from './store.mjs';
+import { resetClientPolicy } from './client-policy.mjs';
 import { inspectState } from './status.mjs';
 import { backupState, restoreState } from './backup.mjs';
 const allowed = new Set([
@@ -66,7 +67,7 @@ export async function main(args) {
   const writing = flag === '--write';
   const enrollmentArgs = args.slice(writing ? 3 : 2);
   const output = enrollmentArgs[1];
-  const count = { profile: 3, invite: 4, withdraw: 3, start: 2, status: 2, backup: 3, restore: 4, renew: 4, revoke: 3 };
+  const count = { 'reset-client-policy': 2, profile: 3, invite: 4, withdraw: 3, start: 2, status: 2, backup: 3, restore: 4, renew: 4, revoke: 3 };
   const valid =
     command === 'enroll'
       ? enrollmentArgs.length === 0 ||
@@ -77,9 +78,17 @@ export async function main(args) {
   if (!file || !valid)
     throw fail(
       400,
-      'usage: node service/cli.mjs start|status|enroll|renew|revoke|invite|withdraw|profile|backup|restore /absolute/private/config.json [options]',
+      'usage: node service/cli.mjs start|status|enroll|renew|revoke|invite|withdraw|profile|backup|restore|reset-client-policy /absolute/private/config.json [options]',
     );
   const config = await loadConfig(file);
+  if (command === 'reset-client-policy') {
+    const store = await Store.open(config, { create: false });
+    try {
+      resetClientPolicy(store.db,config);
+      process.stdout.write('Client version policy disabled. Upload policy and authorizations retained.\n');
+    } finally { await store.close(); }
+    return;
+  }
   if (command === 'profile') {
     await checkPrivateDir(path.dirname(flag));
     await createPrivate(flag, Buffer.from(JSON.stringify(serverProfile(config),null,2)+'\n'));

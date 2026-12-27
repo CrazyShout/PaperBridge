@@ -539,9 +539,14 @@ test('real SQLite, service, Transport and device approval use the same protocol 
         url.startsWith('http://127.0.0.1:11222/v1/') ||
         url.startsWith(local + 'v1/'),
     );
+    if (url.startsWith(profile.origin)) {
+      // Reproduce the old Nginx allowlist which only forwarded content type and bearer.
+      delete opts.headers['X-PaperBridge-Version'];
+    }
     return fetchImpl(local + 'v1/' + url.split('/v1/')[1], opts);
   });
-  const admin = new Transport({ ...f.h, Zotero: { ...f.h.Zotero, Users: { getCurrentUserID: () => 7 } } }, {
+  f.h.pluginVersion='0.19.0';
+  const admin = new Transport({ ...f.h, pluginVersion:'0.19.2', Zotero: { ...f.h.Zotero, Users: { getCurrentUserID: () => 7 } } }, {
     daily: true,
     sessionToken: adminToken,
     groupIds: ['123'],
@@ -551,6 +556,8 @@ test('real SQLite, service, Transport and device approval use the same protocol 
     inviteId: adminDevice,
     maxBytes: 104857600,
   } as any);
+  const ver={action:'clients',minimum:'0.19.0',mode:'required',revision:'initial',graceHours:0};
+  const rule=await admin.manage(ver);
   await a.submit(serverProfile(cfg), person);
   const message=parseVerification(verificationText(a.current!))!;
   assert.equal(message.group,profile.groupId);
@@ -574,6 +581,10 @@ test('real SQLite, service, Transport and device approval use the same protocol 
   await admin.manage({ action: 'approve', id, code, role: 'member' });
   assert.match(ssh(), /permitopen=.*command="\/bin\/false"/);
   f.grant();
+  const harder=await admin.manage({...ver,revision:rule.revision,minimum:'0.19.1'});
+  await assert.rejects(a.poll(),(e:any)=>e.minimum==='0.19.1'&&e.code==='update_required');
+  assert(a.pending);
+  f.h.pluginVersion='0.19.1';
   const conf = await a.poll();
   assert(conf);
   const member = new Transport(f.h, conf);
@@ -582,7 +593,7 @@ test('real SQLite, service, Transport and device approval use the same protocol 
   await assert.rejects(member.manage({ action: 'list' }), /permission_denied/);
   const bytes = Buffer.from('%PDF-1.7\nsynthetic group fixture\n%%EOF');
   const fileUrl = local + 'v1/groups/123/items/TEST1234';
-  const headers = { Authorization: 'Bearer ' + conf.sessionToken };
+  const headers = { Authorization: 'Bearer ' + conf.sessionToken, 'X-PaperBridge-Version':'0.19.1' };
   const upload = await fetchImpl(fileUrl, {
     method: 'PUT',
     headers: {
@@ -596,6 +607,14 @@ test('real SQLite, service, Transport and device approval use the same protocol 
   assert.equal(upload.status, 200);
   const read = await fetchImpl(fileUrl + '/content', { headers });
   assert.deepEqual(Buffer.from(await read.arrayBuffer()), bytes);
+  const raised=await admin.manage({...ver,revision:harder.revision,minimum:'0.19.2'});
+  await assert.rejects(member.validateConnection(true),/update_required/);
+  assert.equal(member.update?.minimum,'0.19.2');
+  assert.equal((await fetchImpl(fileUrl+'/content',{headers})).status,426);
+  await admin.manage({...ver,revision:raised.revision,mode:'off',minimum:'0.19.2'});
+  await member.validateConnection(true);
+  assert(!member.requiresUpdate);
+  assert.equal(member.session?.membership?.role,'member');
   await admin.manage({ action: 'revoke', id });
   assert.equal(ssh(), '');
   assert.equal((await fetchImpl(fileUrl + '/content', { headers })).status, 401);

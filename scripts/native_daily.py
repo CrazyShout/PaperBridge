@@ -48,7 +48,11 @@ def run(executable, root):
                    cwd=executable.parent, capture_output=True, check=True, timeout=90)
     report = json.loads((root / "native.json").read_bytes())
     print(json.dumps(report))
-    if report.get("result") != "pass" or len(report.get("checks", [])) != 77:
+    expected = {"forced-dialog", "alignment-release", "dismissal-cannot-resume",
+                "owner-rejects-corrupt-xpi", "owner-schedules-version", "owner-rollback-without-github",
+                "release-requirement", "optional-no-forced-dialog", "earlier-wrapper-restored"}
+    if (report.get("result") != "pass" or len(report.get("checks", [])) < 106 or
+            not expected.issubset(report["checks"])):
         raise RuntimeError("Incomplete native checks")
 
 

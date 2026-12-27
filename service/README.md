@@ -1,5 +1,15 @@
 # PaperBridge manifest service
 
+## Version requirements (0.19)
+
+With membership enabled, a new service has zero version rules. Update the server first and move devices to 0.19.0 or later through ordinary plugin updates. Only the pinned owner can edit a rule. Other administrators can review it. Later releases remain optional until explicitly configured.
+
+Desktop requests carry `X-PaperBridge-Version`. Preserve it through reverse proxies. If the proxy uses a header allowlist, include `proxy_set_header X-PaperBridge-Version $http_x_paperbridge_version;` in the applicable Nginx location. A stripped version counts as unknown. The application and receipt endpoints support a bounded retry with a version in the request body for older proxies. Never accept contradictory versions.
+
+An authenticated device gets the relevant policy with its ordinary session. Under an active requirement the server returns HTTP 426 with `update_required` and `X-PaperBridge-Minimum` to devices below the minimum or missing a version. A client can still cancel a pending request. The group policy covers enrollment, device sessions, index, publication, reads and management. Offline operators retain a recovery path. Version reporting is a compatibility signal. Every request still needs the usual authorization.
+
+Keep up to 64 reminder or mandatory rules per site and group. The highest effective minimum applies. Pending rules use server time. Each edit checks the prior revision. Only the last reported version for a device is retained, with no additional per-file history. Release checks and package downloads run on desktops. The service keeps no XPI cache or release polling job. See [operations](../docs/operations.md) for a reset.
+
 ## Automatic uploads (0.14)
 
 Upgrade the private service first and [configure the group policy](../docs/operations.md#group-upload-policy-in-014) through an authorized administrator device. The 0.13 group profile remains compatible. Existing server configurations default to manual publication. Keep the absolute size limit high enough for every existing file.

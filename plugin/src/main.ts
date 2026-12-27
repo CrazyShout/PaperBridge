@@ -1,9 +1,10 @@
 import { groupChoices, packagedProfile, receiptDelay, type GroupSource } from './join.ts';
 import { includesType, policyModes } from './policy.ts';
 import { Application, names, storeReceipt, exportServer } from './applications.ts';
-import { stateLabel, chooseGroup, requestForm, progressPanel, managePanel, uploadsPanel, closePanel } from './member-ui.ts';
+import { stateLabel, chooseGroup, requestForm, progressPanel, managePanel, uploadsPanel, upgradePanel, closePanel } from './member-ui.ts';
 export { runKeygen } from './invitation.ts';
-import { addUpdateAction, watchHostUpdates } from './updates.ts';
+import { addUpdateAction, watchHostUpdates, notifyUpdate } from './updates.ts';
+import { noticeText, type UpdateNotice } from './client-version.ts';
 import { assertSupportedBuild } from './compatibility.ts';
 import {
   GateError,
@@ -77,6 +78,7 @@ export class Controller {
   private dirtyGeneration = 0;
   private stopUpdateWatch?: () => void;
   private lastNotice=0;
+  private lastUpdateNotice='';
   private receiptChain:Promise<void>=Promise.resolve();
   private lastRole='';
   private queueClosing = false;
@@ -98,6 +100,18 @@ export class Controller {
     this.statePath = h.PathUtils.join(this.stateDir, 'state.json');
     this.state = state;
     if(config.daily&&this.transport instanceof Transport){
+      this.transport.onUpdateNotice = notice => {
+        if (!this.running || !this.sameAccount()) return;
+        if (notice?.kind === 'required') {
+          this.indexAt = Date.now() + 300000;
+          this.indexMessage = this.indexError = '';
+        } else if (this.lastUpdateNotice.startsWith('required/')) {
+          this.indexAt = 0;
+          this.indexMessage = this.indexError = '';
+          this.wakeQueue(0);
+        }
+        this.refreshStatus();
+      };
       this.transport.onMembership=(member,write)=>{
         if(!this.running||!this.sameAccount())return;
         if(member && (this.state.lastPolicy?.revision!==member.policy?.revision || this.state.lastWrite!==write)){
@@ -105,6 +119,19 @@ export class Controller {
           this.state.lastWrite=write;
           void this.save().catch(()=>{this.queueError='queue_failed'});
           this.wakeQueue(250);
+        }
+        if (member) {
+          let resumed = false;
+          for (const task of this.activeTasks()) {
+            if (task.error !== 'update_required' || task.state !== 'retry_wait') continue;
+            delete task.error;
+            task.nextAttemptAt = 0;
+            resumed = true;
+          }
+          if (resumed) {
+            void this.save().catch(()=>{this.queueError='queue_failed'});
+            this.wakeQueue(250);
+          }
         }
         const role=member?.deviceId+'-'+member?.role+'-'+write;
         if(role!==this.lastRole){
@@ -161,6 +188,7 @@ export class Controller {
     this.live(item);
     if (this.restartRequired) throw new GateError('restart_required');
     if (this.state.isolationFault) throw new GateError('isolation_broken');
+    if (this.needsUpdate()) throw new GateError('update_required',300000);
     if (this.config.daily && this.membership()?.role==='reader') throw new GateError('permission_denied');
     if (!item.library.editable || !item.library.filesEditable) throw new GateError('permission_denied');
   }
@@ -499,7 +527,7 @@ export class Controller {
       try {
         manifest = indexed ?? (await this.transport.manifest(i));
       } catch (e: any) {
-        if (this.config.daily && ['not_published','transport_failed','member_connection','service_busy','authorization_unavailable','member_timeout','member_interrupted','member_forward','authorization_backoff'].includes(e.code)
+        if (this.config.daily && ['not_published','update_required','transport_failed','member_connection','service_busy','authorization_unavailable','member_timeout','member_interrupted','member_forward','authorization_backoff'].includes(e.code)
             && !this.state.manifests[key] && await this.h.IOUtils.exists(path)) return this.verify(item);
         throw e;
       }
@@ -852,7 +880,8 @@ export class Controller {
     if (this.queueError || !this.sameAccount()) return 15000;
     if (this.transport instanceof DirectStorage && !this.transport.connected) return 60000;
     let delay = Math.max(1000, Math.min(120000, this.lastReconcile + 120000 - now));
-    if (this.state.paused || this.state.isolationFault) return delay;
+    if (this.state.paused || this.state.isolationFault) return this.needsUpdate() ? 120000 : delay;
+    if (this.needsUpdate()) return Math.max(1000,Math.min(300000,this.indexAt - now));
     if (this.indexAt) delay = Math.min(delay, Math.max(1000, this.indexAt - now));
     for (const [key, task] of Object.entries(this.state.tasks)) {
       if (!automatic(task) || !currentTask(key, task, this.config, this.state.userId)) continue;
@@ -973,6 +1002,7 @@ export class Controller {
     const since = this.state.publicationCursors?.[scope] ?? '0';
     this.indexAt = Date.now() + 120000;
     try {
+      if (this.needsUpdate()) await this.transport.validateConnection(true);
       const count = this.config.daily && this.transport.session?.activityFeed &&
         since !== '0' && !this.indexAdded && Date.now() >= this.countAfter;
       const coverage = count ? await this.localCoverage(group) : undefined;
@@ -1029,7 +1059,7 @@ export class Controller {
       // A failed background check must not stop existing transfers or cached opens.
       this.indexError = describeError(e instanceof GateError ? e.code : 'transport_failed');
       this.indexMessage = '附件索引 · ' + this.indexError;
-      this.indexAt = Date.now() + Math.max(30000, e?.retryAfterMs || 0);
+      this.indexAt = Date.now() + Math.max(this.needsUpdate() ? 300000 : 30000, e?.retryAfterMs || 0);
     }
   }
   private async packReady(tasks: Task[]) {
@@ -1056,7 +1086,7 @@ export class Controller {
       if (!bucket.some(t => due(t, this.userId(), this.config.profileId, now))) continue;
       // Partition the entire due queue, including subsequent packs beyond the first eight.
       let work = bucket;
-      while (work.length > 1) {
+      while (work.length > 1 && !this.needsUpdate()) {
         const remaining = await this.tryPack(work, policy, transport, readyForPack);
         if (!remaining || remaining.length >= work.length) break;
         work = remaining;
@@ -1094,6 +1124,7 @@ export class Controller {
         const check = () => {
           if (!this.running || this.restartRequired || this.state.paused || this.state.isolationFault)
             throw new GateError('sync_busy');
+          if (this.needsUpdate()) throw new GateError('update_required',300000);
           if (this.membership()?.policy?.generation !== policy.generation) throw new GateError('policy_changed');
           for (const { task, item, key } of candidates) {
             this.writable(item);
@@ -1207,6 +1238,7 @@ export class Controller {
         this.indexAt = Date.now() + 2500;
       else await this.refreshIndex();
       if (!this.running || this.restartRequired || !this.sameAccount()) return;
+      if (this.needsUpdate()) return;
       if (Date.now() - this.lastReconcile >= 120000) await this.reconcile();
       if (this.state.paused || this.state.isolationFault || this.restartRequired) return;
       // Only dispatch tasks due at the beginning of this pass. New arrivals
@@ -1216,6 +1248,7 @@ export class Controller {
       const work = this.activeTasks();
       await this.packReady(work);
       for (const task of work) {
+        if (this.needsUpdate()) break;
         if (task.auto && !due(task, this.userId(), this.config.profileId, passStart)) continue;
         if (
           !this.running ||
@@ -1330,6 +1363,11 @@ export class Controller {
     });
     this.wakeQueue(0);
   }
+  private updateNotice(): UpdateNotice | undefined {
+    if (this.config.daily && this.sameAccount() && this.transport instanceof Transport)
+      return this.transport.update;
+  }
+  private needsUpdate() { return this.updateNotice()?.kind === 'required'; }
   private membership() {
     if(!this.config.daily || !this.sameAccount() || !(this.transport instanceof Transport))return;
     const session=this.transport.session;
@@ -1339,12 +1377,14 @@ export class Controller {
   private statusView() {
     const expiry = this.transport.session?.expiresAt;
     const accountOk = this.sameAccount();
+    const notice = this.updateNotice();
     const mode = !accountOk
       ? '账号已变更'
       : this.restartRequired
         ? '待重启'
         : this.state.isolationFault
           ? '文件保护待核验'
+          : this.needsUpdate() ? '需要更新'
           : this.state.paused
             ? '自动传输已暂停'
             : this.queueError
@@ -1373,6 +1413,7 @@ export class Controller {
     }
     const member=this.membership();
     if(member)lines.push('设备身份 · '+names[member.role]+(member.pending!==undefined?' · 待审批 '+member.pending:''));
+    if (notice) lines.push(noticeText(notice));
     if (accountOk && this.indexMessage) lines.push(this.indexMessage);
     if (accountOk && this.transport instanceof Transport && this.transport.lastServerTiming)
       lines.push('中转耗时 ' + this.transport.lastServerTiming.replace('admit;dur=', '准入 ').replace(', storage;dur=', ' ms · 云端 ').replace(', recheck;dur=', ' ms · 复核 ') + ' ms');
@@ -1414,10 +1455,13 @@ export class Controller {
       (!!expiry && expiry <= Date.now());
     const idle = this.state.paused ? '已暂停' : attention ? '需处理 ' + attention : pending ? '待办 ' + pending : '';
     const issue = this.config.daily && accountOk && !!this.indexError;
-    const compact = warning ? mode : activity.label || idle || (issue ? '索引重试中' : '') ||
-      (member?.pending ? '待审批 '+member.pending : '');
+    const action = notice && accountOk && !this.state.isolationFault && !this.restartRequired ?
+      notice.kind === 'required' ? '需要更新' : notice.kind === 'scheduled' ? '限期更新' : '建议更新' : '';
+    const compact = action || (warning ? mode : activity.label || idle || (issue ? '索引重试中' : '') ||
+      (member?.pending ? '待审批 '+member.pending : ''));
     const brief = [
       (member ? names[member.role] + ' · ' : '') + mode,
+      notice ? noticeText(notice) : '',
       activity.label || (attention || pending ? '待办 ' + pending + ' · 需处理 ' + attention :
         (member && !warning && !issue && !this.state.paused ? '当前没有待办，双击附件即可打开。' : '')),
       warning ? (!accountOk ? describeError('account_changed') : this.restartRequired ? describeError('restart_required') :
@@ -1425,7 +1469,7 @@ export class Controller {
         describeError('needs_auth')) : issue ? this.indexError : !member ? '尚未核验连接，稍后会自动重试。' : '',
       details[0],
     ].filter(Boolean).join('\n');
-    return { text: lines.join('\n'), brief, summary, compact, warning: warning || !!attention || issue,
+    return { text: lines.join('\n'), brief, summary, compact, warning: warning || !!attention || issue || !!action,
       retry: !!pending || !!attention, busy: !!activity.label };
   }
   statusText() {
@@ -1434,6 +1478,13 @@ export class Controller {
   private refreshStatus() {
     if (!this.windows.size) return;
     const { text, summary, compact, warning, busy, retry: hasWork } = this.statusView();
+    const notice = this.updateNotice();
+    const signature = notice ? [notice.kind,notice.minimum,notice.deadline].join('/') : '';
+    const showRequired = signature !== this.lastUpdateNotice && notice?.kind === 'required';
+    if (signature !== this.lastUpdateNotice) {
+      this.lastUpdateNotice = signature;
+      if (notice && !showRequired) notifyUpdate(this.h,notice);
+    }
     const member=this.membership();
     const admin=member?.role==='admin'||member?.role==='owner';
     const historyAvailable = !!member && member.groupId === this.config.groupIds[0] &&
@@ -1458,29 +1509,45 @@ export class Controller {
        manage.setAttribute('label','成员管理…'+(member?.pending?'（待审批 '+member.pending+'）':''));
       }
       const publish=doc.getElementById('zgcs-publish');
-      if(this.config.daily && publish)publish.disabled=member?.role==='reader' || this.transport.session?.groups[0]?.write===false;
+      if(this.config.daily && publish)publish.disabled=this.needsUpdate() || member?.role==='reader' || this.transport.session?.groups[0]?.write===false;
       const history = doc.getElementById('paperbridge-uploads');
       if (history) history.hidden = !historyAvailable;
       const panel = doc.getElementById('paperbridge-panel');
-      if (panel && (panel.hasAttribute('data-uploads') ? !historyAvailable : !admin)) closePanel(win);
+      if (panel?.hasAttribute('data-upgrade')) {
+        if (!notice || panel.getAttribute('data-upgrade') !== notice.kind+'/'+notice.minimum) closePanel(win);
+      } else if (panel && (panel.hasAttribute('data-uploads') ? !historyAvailable : !admin)) closePanel(win);
+      if (showRequired && notice && win === (this.h.Zotero.getMainWindow?.() ?? this.windows.keys().next().value))
+        this.requestUpdate(win,notice);
       const button = doc.getElementById('paperbridge-activity');
       if (button) {
         button.textContent = compact ? (this.config.daily ? 'PaperBridge · ' : 'PDF · ') + compact : 'PaperBridge';
         button.title = text;
-        button.setAttribute('aria-label', 'PaperBridge · ' + summary);
+        button.setAttribute('aria-label', 'PaperBridge · ' + (notice ? compact : summary));
         button.style.color = warning ? 'var(--accent-orange, #bb6100)' :
           busy ? 'var(--accent-blue, #3274ba)' : 'inherit';
       }
       doc.getElementById('zgcs-status')?.setAttribute('label',this.config.daily ? '查看传输状态…' : summary);
       const retry=doc.getElementById('zgcs-retry');
-      if (this.config.daily && retry) retry.hidden = !hasWork;
+      if (this.config.daily && retry) retry.hidden = !hasWork || this.needsUpdate();
       doc.getElementById('zgcs-pause')?.setAttribute('label', this.state.paused ? '恢复自动传输' : '暂停自动传输');
     }
+  }
+  private requestUpdate(win:any, notice:UpdateNotice) {
+    if (!this.running || !this.windows.has(win) || this.state.isolationFault || this.restartRequired) return;
+    try {
+      upgradePanel(win,this.h,notice,()=>this.running && this.windows.has(win) &&
+        !this.state.isolationFault && !this.restartRequired && this.updateNotice()===notice);
+    } catch { notifyUpdate(this.h,notice); }
   }
   private showError(window: any, error: any) {
     const code = error instanceof GateError ? error.code : 'operation_failed';
     const request = this.transport instanceof Nutstore && this.transport.lastMethod
       ? ' [' + this.transport.lastMethod + ' ' + this.transport.lastStatus + ']' : '';
+    const notice = this.updateNotice();
+    if (code==='update_required' && notice && !this.state.isolationFault && !this.restartRequired) {
+      this.requestUpdate(window,notice);
+      return;
+    }
     const message = describeError(code, this.modeName) + request;
     // A network outage must not leave a modal dialog blocking shutdown or sync.
     if (
@@ -1738,6 +1805,11 @@ export class Controller {
       button.addEventListener('click', () => {
         const admin = window.document.getElementById('paperbridge-manage');
         const view = c.statusView();
+        const notice = c.updateNotice();
+        if (notice && !c.state.isolationFault && !c.restartRequired) {
+          c.requestUpdate(window,notice);
+          return;
+        }
         if (c.membership()?.pending && view.compact.startsWith('待审批') && admin && !admin.hidden) {
           admin.dispatchEvent(new window.Event('command'));
           return;
@@ -2031,6 +2103,7 @@ export class Onboarding {
   private rounds = 0;
   private failures = 0;
   private retryAt = 0;
+  private upgradeNeeded?: UpdateNotice;
   private watch?: any;
   private discover() {
     const z = this.h.Zotero;
@@ -2082,6 +2155,7 @@ export class Onboarding {
       if (primary) {
         primary.disabled = this.connecting;
         primary.textContent = this.connecting ? '正在处理…' :
+          this.upgradeNeeded && this.app.current ? '需要更新' :
           this.app.pending ? (this.app.current ? stateLabel[this.app.current.status] : '切换回申请账号') :
           (choices.length > 1 ? '选择群组' : this.packaged || choices.length ? '加入群组' : '连接群组');
         primary.title = 'PaperBridge · ' + primary.textContent;
@@ -2118,6 +2192,12 @@ export class Onboarding {
     menu.setAttribute('label', 'PaperBridge');
     const quickStart = () => {
       if (this.stopped || this.connecting || !this.windows.has(win)) return;
+      if (this.upgradeNeeded && this.app.current) {
+        const required = this.upgradeNeeded;
+        upgradePanel(win,this.h,required,
+          ()=>!this.stopped && this.windows.has(win) && this.upgradeNeeded===required && !!this.app.current);
+        return;
+      }
       if (this.app.pending && this.app.current) return this.show(win);
       if (this.app.pending) {
         this.h.Services.prompt.alert(win,'PaperBridge','本机有其他账号的申请。请先切换回提交申请时的 Zotero 账号。');
@@ -2251,6 +2331,9 @@ export class Onboarding {
         this.rounds = action === 'auto' ? this.rounds + 1 : 0;
       }
       if (this.stopped) return;
+      if (this.upgradeNeeded && win.document.getElementById('paperbridge-panel')?.hasAttribute('data-upgrade'))
+        closePanel(win);
+      this.upgradeNeeded = undefined;
       if (!config) {
         if (action !== 'auto') this.show(win);
         else if (!this.app.pending && this.app.current) {
@@ -2291,7 +2374,15 @@ export class Onboarding {
         this.failures++;
         if (e instanceof GateError && e.retryAfterMs) this.retryAt = Date.now() + e.retryAfterMs;
       }
-      if (!this.stopped && action !== 'auto') {
+      if (!this.stopped && e instanceof GateError && e.code==='update_required') {
+        const previous = this.upgradeNeeded;
+        const required:UpdateNotice=previous && previous.minimum===(e.minimum||'') ?
+          previous : {kind:'required',minimum:e.minimum||''};
+        this.upgradeNeeded = required;
+        if (required!==previous || action!=='auto')
+          upgradePanel(win,this.h,required,()=>!this.stopped && this.windows.has(win) &&
+            this.upgradeNeeded===required && (!this.app.pending || !!this.app.current));
+      } else if (!this.stopped && action !== 'auto') {
         s.prompt.alert(
           win,
           'PaperBridge',

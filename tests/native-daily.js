@@ -1,5 +1,5 @@
 // Test only. Run against a disposable, signed-out native host with no real invite or network service.
-async function startup({ rootURI }) {
+async function startup({ rootURI, version:installedVersion }) {
   await Zotero.initializationPromise;
   await Zotero.uiReadyPromise;
   const profile = Zotero.Profile.dir,
@@ -59,7 +59,7 @@ async function startup({ rootURI }) {
       Components,
       setTimeout,
       clearTimeout,
-      rootURI,
+      rootURI, pluginVersion:installedVersion,
     };
     const win = Zotero.getMainWindow();
     const doc = win.document;
@@ -270,16 +270,28 @@ async function startup({ rootURI }) {
         },
       };
       c.transport.validateConnection = async () => {};
+      let versions={revision:'initial',now:Date.now(),rules:[]};
+      const savedVersions=[];
       c.transport.manage = async (data) => {
         if (data.action === 'list')
-          return { role: 'owner', groupId: membership.groupId, policy: membership.policy,
+          return { role: membership.role, groupId: membership.groupId, policy: membership.policy,clientPolicies:versions,
             stats: {version:1,now:Date.now(),total:24},
-            items: items.map(i=>i.status==='pending' ? i : {...i,usage:{
+            items: items.map(i=>i.status==='pending' ? i : {...i,clientVersion:'0.19.0',usage:{
               seen:Date.now(),checked:Date.now(),indexed:12,uploads:3,upBytes:1024,downloads:2,
               downBytes:2097152,lastAt:Date.now(),direction:'down',result:'cloud',
               coverage:{present:3,total:4,received:2,reported:Date.now()-1000},
             }}),
           };
+        if (data.action === 'clients') {
+          if(data.revision!==versions.revision)throw Error('revision');
+          savedVersions.push(data);
+          const now=Date.now();
+          versions={revision:savedVersions.length===1?'31111111-1111-4111-8111-111111111111':
+            '42222222-2222-4222-8222-222222222222',now,rules:data.mode==='off'?[]:[
+              {minimum:data.minimum,mode:data.mode,enforceAt:now+data.graceHours*3600000,changedAt:now},
+            ]};
+          return versions;
+        }
         if (data.action === 'policy') {
           membership.policy = {
             ...data,
@@ -391,6 +403,7 @@ async function startup({ rootURI }) {
       check(ring?.textContent === '75%' && ring.getAttribute('aria-valuenow') === '3' &&
         ring.getAttribute('aria-valuemax') === '4' && find('panel').textContent.includes('其中插件下载 2 篇'),
         'distinct-local-papers');
+      check(find('panel').textContent.includes('PaperBridge 0.19.0'),'member-version');
       await inspectLayout('approved');
       button('撤销权限').click();
       await waitUntil(() => find('panel')?.textContent.includes('暂无已批准'));
@@ -417,6 +430,64 @@ async function startup({ rootURI }) {
           find('panel').textContent.includes('已保存到服务器'),
         'save-policy',
       );
+      button('版本要求').click();
+      await waitUntil(()=>button('保存版本要求'));
+      let controls=Array.from(find('panel').querySelectorAll('select'));
+      check(controls.length===3 && controls[0].value===installedVersion && controls[1].value==='off' &&
+        controls[2].disabled && !!button('保存版本要求').disabled,'releases-default-optional');
+      check(find('panel').textContent.includes('0.18.0') && find('panel').textContent.includes('未限制'),'legacy-warning');
+      controls[1].value='required';
+      controls[1].dispatchEvent(new win.Event('change'));
+      check(!controls[2].disabled && !button('保存版本要求').disabled &&
+        find('panel').textContent.includes('需升级'),'release-requirement');
+      await inspectLayout('release');
+      // Intercept both tagged requests in the signed-out fixture. Never touch
+      // the network or install an extension during the owner workflow.
+      const restoreFetch=globalThis.fetch;
+      let mismatch=true, hits=0;
+      try {
+        const base='https://github.com/CrazyShout/PaperBridge/releases/download/v'+installedVersion+'/';
+        const xpi=base+'PaperBridge-'+installedVersion+'.xpi';
+        const entry={version:installedVersion,update_link:xpi,
+          update_hash:'sha256:f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d',
+          applications:{zotero:{strict_min_version:Zotero.version,strict_max_version:Zotero.version}}};
+        globalThis.fetch=async url=>{
+          if(url!==xpi && url!==base+'updates.json')throw Error('unexpected-url');
+          hits++;
+          const bytes=new win.TextEncoder().encode(url===xpi?(mismatch?'bad':'fixture'):
+            JSON.stringify({addons:{'paperbridge@local.research':{updates:[entry]}}}));
+          const stream=new win.Response(bytes);
+          return {ok:true,url,body:stream.body,headers:stream.headers};
+        };
+        controls[2].value='24';
+        controls[2].dispatchEvent(new win.Event('change'));
+        button('保存版本要求').click();
+        await waitUntil(()=>find('panel').textContent.includes('无法核验'));
+        check(hits===2 && !savedVersions.length && !button('保存版本要求').disabled,'owner-rejects-corrupt-xpi');
+        mismatch=false;
+        button('保存版本要求').click();
+        await waitUntil(()=>find('panel').textContent.includes('已保存版本要求'));
+        check(hits===4 && savedVersions[0].mode==='required' && savedVersions[0].graceHours===24 &&
+          savedVersions[0].minimum===installedVersion && prompts.at(-1).includes('未上报'),'owner-schedules-version');
+        controls=Array.from(find('panel').querySelectorAll('select'));
+        controls[1].value='off';
+        controls[1].dispatchEvent(new win.Event('change'));
+        button('保存版本要求').click();
+        await waitUntil(()=>savedVersions.length===2 && find('panel').textContent.includes('已保存版本要求'));
+        check(hits===4 && savedVersions[1].mode==='off' && !versions.rules.length,'owner-rollback-without-github');
+        controls=Array.from(find('panel').querySelectorAll('select'));
+      }finally{globalThis.fetch=restoreFetch;}
+      controls[0].value='other';
+      controls[0].dispatchEvent(new win.Event('change'));
+      const custom=find('panel').querySelector('input');
+      custom.value='99999.0.0';custom.dispatchEvent(new win.Event('input'));
+      check(button('保存版本要求').disabled,'future-version-refused');
+      await inspectLayout('custom-release');
+      membership.role='admin';
+      button('刷新').click();
+      await waitUntil(()=>find('panel').textContent.includes('仅主管理员'));
+      check(!button('保存版本要求') && !find('panel').querySelector('input'),'delegates-read-only');
+      membership.role='owner';
       host.Services = fakeServices;
       host.ChromeUtils = onboardingHost.ChromeUtils;
       picked=PathUtils.join(root,'team.xpi');
@@ -577,6 +648,31 @@ async function startup({ rootURI }) {
           (await IOUtils.computeHexDigest(target.getFilePath(), 'sha256')),
         'personal-copy-unchanged',
       );
+      const oldSession=c.transport.session;
+      const blocked={kind:'required',minimum:'99.0.0'};
+      c.transport.recordUpdate(blocked);
+      await waitUntil(()=>!!find('upgrade-now'));
+      check(find('upgrade-now')?.textContent==='立即升级' && find('panel').textContent.includes('需要升级') &&
+        find('panel').textContent.includes('99.0.0') && !find('panel').textContent.includes('稍后'),'forced-dialog');
+      checkSetup('forced-update');
+      check(find('activity').textContent.includes('需要更新') && find('manage').hidden &&
+        find('uploads').hidden && doc.getElementById('zgcs-publish').disabled,'blocked-actions');
+      const kept=JSON.stringify(c.state.tasks);
+      await c.runQueue();
+      check(kept===JSON.stringify(c.state.tasks),'forced-update-keeps-tasks');
+      check(!c.managed(target)&&storage.getEnabledForLibrary(b.libraryID)===true &&
+        storage.getEnabledForLibrary(a.libraryID)===false,'forced-update-preserves-libraries');
+      find('panel').dispatchEvent(new win.Event('pb-close'));
+      check(c.transport.requiresUpdate && !find('panel'),'dismissal-cannot-resume');
+      find('activity').click();
+      check(!!find('upgrade-now'),'click-reopens-upgrade');
+      c.transport.recordUpdate(undefined);
+      c.transport.session=oldSession;
+      c.refreshStatus();
+      check(!find('panel') && !c.transport.requiresUpdate && !doc.getElementById('zgcs-publish').disabled,'restriction-removed');
+      c.transport.recordUpdate({kind:'warn',minimum:'99.0.1'});
+      check(!find('panel') && find('activity').textContent.includes('建议更新') && !c.transport.requiresUpdate,'optional-no-forced-dialog');
+      c.transport.recordUpdate(undefined);
       membership.policy.mode = 'manual';
       const manual = await Zotero.Attachments.importFromFile({
         file: PathUtils.join(root, 'sample.pdf'),

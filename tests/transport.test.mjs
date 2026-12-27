@@ -799,3 +799,48 @@ test('a slow side never delays single-channel content, including late offer clea
   assert.equal(released,1);
   t.close();
 });
+
+test('426 survives a cached read session and clears only after a fresh successful handshake',async()=>{
+  const events=[],headers=[];
+  let mode='warn';
+  const session={schemaVersion:1,userId:'7',storageNamespace:'test-space',groups:[{groupId:'123',write:true}],
+    boundReads:1,publicationIndex:1,activityFeed:1,membership:{groupId:'123',deviceId:'a'.repeat(36),role:'member'}};
+  const fixture=await listen((req,res)=>{
+    headers.push(req.headers['x-paperbridge-version']);
+    if(mode==='blocked'){
+      res.writeHead(426,{'X-PaperBridge-Minimum':'0.19.1','Retry-After':'300'});
+      return res.end(JSON.stringify({error:'update_required'}));
+    }
+    if(mode==='network'){res.writeHead(503);return res.end('{}');}
+    if(req.url==='/v1/session'){
+      const warning=mode==='warn'?{clientPolicy:{revision:'11111111-2222-4333-8444-555555555555',
+        mode:'warn',minimum:'0.19.1',now:Date.now(),changedAt:100,enforceAt:0}}:{};
+      return res.end(JSON.stringify({...session,...warning}));
+    }
+    res.end(JSON.stringify(manifest));
+  });
+  const h={pluginVersion:'0.19.0',Zotero:{getMainWindow:()=>({AbortController}),Users:{getCurrentUserID:()=>7}},setTimeout,clearTimeout};
+  const c=new Transport(h,{daily:true,endpoint:fixture.url,storageNamespace:'test-space',groupIds:['123'],expectedUserId:'7',sessionToken:'b'.repeat(64),maxBytes:4096});
+  c.onUpdateNotice=n=>events.push(n?.kind);
+  try {
+    await c.validateConnection();
+    assert.equal(c.update.kind,'warn');
+    assert.equal((await c.manifest(identity)).sha256,manifest.sha256);
+    mode='blocked';
+    await assert.rejects(c.download(identity,manifest,'unused'),e=>e.code==='update_required'&&e.minimum==='0.19.1');
+    assert.equal(c.session,undefined);
+    assert(c.requiresUpdate);
+    const sent=headers.length;
+    for (let i=0;i<10;i++) await assert.rejects(c.manifest(identity),/update_required/);
+    assert.equal(headers.length,sent);
+    mode='network';
+    await assert.rejects(c.validateConnection(true),/transport_failed/);
+    assert(c.requiresUpdate);
+    mode='ok';
+    await c.validateConnection(true);
+    assert.deepEqual(events,['warn','required',undefined]);
+    assert(!c.requiresUpdate);
+    assert.equal((await c.manifest(identity)).sha256,manifest.sha256);
+    assert(headers.every(v=>v===h.pluginVersion));
+  }finally{c.close();await fixture.close();}
+});

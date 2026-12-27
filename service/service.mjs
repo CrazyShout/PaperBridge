@@ -2,6 +2,7 @@ import { compressedBlocks, sealedRead } from './sealed.mjs';
 import { pairPool } from './paired.mjs';
 import { deviceUsage, flushUsage } from './usage.mjs';
 import { fetchEntry, parsePack, publishPack } from './pack.mjs';
+import { clientPolicy, deviceRule, observeVersion } from './client-policy.mjs';
 import { authorizePolicy } from './policy.mjs';
 import { membershipHandler, sessionMembership } from './membership.mjs';
 import { formats, leaf, validPrefix } from './formats.mjs';
@@ -468,7 +469,7 @@ export async function startService(config, injected = {}) {
           } catch {
             throw fail(400, 'invalid_invite');
           }
-          json(await redeem(store, config, authority, input));
+          json(await redeem(store, config, authority, input, req.headers['x-paperbridge-version']));
           return;
         } finally {
           activations--;
@@ -480,6 +481,11 @@ export async function startService(config, injected = {}) {
         return;
       }
       const session = store.session(token);
+      const version = req.headers['x-paperbridge-version'];
+      const compatible = deviceRule(store.db,config,session,version);
+      const handshake = req.method === 'GET' && req.url === '/v1/session';
+      if (handshake) observeVersion(store.db,config,session,version);
+      compatible();
       if (sideRequest) {
         if (!session.issuer || !sessionMembership(store,config,session)) throw fail(403, 'device_required');
         if (extra && (!canBoost() || boostOwner !== session.owner || performance.now() >= boostUntil))
@@ -491,7 +497,7 @@ export async function startService(config, injected = {}) {
       if (config.memberPort && req.headers.host === '127.0.0.1:' + config.memberPort && !session.issuer)
         throw fail(403, 'device_required');
       usage = deviceUsage(store.db, config, session);
-      if (req.method === 'GET' && req.url === '/v1/session') {
+      if (handshake) {
         const groups = [];
         for (const group of session.groups) {
           if (!config.groups.includes(group)) throw fail(403, 'permission_denied');
@@ -500,6 +506,7 @@ export async function startService(config, injected = {}) {
             checkDeviceSession: !!session.issuer && !!budget,
             canRetry: () => !res.destroyed && !downloads && spare(),
             beforeNetwork: () => {
+              compatible();
               const current = store.session(token);
               if (current.owner !== session.owner || current.userId !== session.userId ||
                   current.key !== session.key || !current.groups.includes(group))
@@ -509,13 +516,14 @@ export async function startService(config, injected = {}) {
           if (verified.userId !== session.userId) throw fail(403, 'identity_changed');
           groups.push({ groupId: group, write: session.write && verified.write });
         }
+        compatible();
         const live = store.session(token);
         if (live.owner !== session.owner || live.userId !== session.userId || live.key !== session.key)
           throw fail(401,'needs_auth');
         const membershipInfo = sessionMembership(store,config,live);
         usage?.connected();
         json({
-          ...(membershipInfo ? { deviceStats: 1, activityFeed: 1 } : {}),
+          ...(membershipInfo ? { deviceStats: 1, activityFeed: 1, clientPolicy:clientPolicy(store.db,config,version) } : {}),
           ...(membershipInfo ? {membership: membershipInfo} : {}),
           schemaVersion: 1,
           userId: session.userId,
@@ -540,7 +548,7 @@ export async function startService(config, injected = {}) {
         direction = 'up';
         const pack = parsePack(req, config, packed[1], session);
         const result = await enqueueWrite(req, () => publishPack(req, pack, {
-          config, store, authority, backend, spool, cache, session, token, usage,
+          config, store, authority, backend, spool, cache, session, token, usage, compatible,
         }));
         json(result);
         return;
@@ -557,6 +565,7 @@ export async function startService(config, injected = {}) {
           throw fail(403, 'permission_denied');
         if (feeds >= 2) throw Object.assign(fail(503, 'service_busy'), { retryAfter: 2 });
         const check = () => {
+          compatible();
           const live = store.session(token);
           if (
             live.owner !== session.owner ||
@@ -659,6 +668,7 @@ export async function startService(config, injected = {}) {
       }
       const metadata = req.method === 'PUT' ? validateMetadata(req, config) : null;
       const checkSession = (write) => {
+        compatible();
         const current = store.session(token);
         if (
           current.owner !== session.owner ||
@@ -1213,6 +1223,8 @@ export async function startService(config, injected = {}) {
       req.resume();
       if (!res.headersSent) {
         res.statusCode = Number.isInteger(e.status) && e.status >= 400 && e.status < 600 ? e.status : 500;
+        if (e.status === 426 && e.code === 'update_required')
+          res.setHeader('X-PaperBridge-Minimum',e.minimum);
         if (Number.isSafeInteger(e.retryAfter) && e.retryAfter > 0)
           res.setHeader('Retry-After', String(e.retryAfter));
         json({ error: e.status && /^[a-z_]{1,60}$/.test(e.code || '') ? e.code : 'internal_error' });

@@ -1,3 +1,4 @@
+import { meets, stableVersion, versionHeader } from './client-version.ts';
 import { saveTeamPackage } from './join.ts';
 import { GateError } from '../../shared/model.ts';
 import { Files } from './files.ts';
@@ -47,7 +48,7 @@ export function validForm(form: Contact) {
   )
     throw new GateError('invalid_application');
 }
-async function api(h: Host, pending: Pending, action: 'apply' | 'status' | 'cancel') {
+async function api(h: Host, pending: Pending, action: 'apply' | 'status' | 'cancel', includeVersion = false): Promise<any> {
   const { server: s, profileId: requestId, userId, token, device, form } = pending;
   const id = { siteId: s.siteId, groupId: s.groupId, requestId };
   const apply = action === 'apply';
@@ -71,12 +72,24 @@ async function api(h: Host, pending: Pending, action: 'apply' | 'status' | 'canc
       credentials: 'omit',
       cache: 'no-store',
       referrerPolicy: 'no-referrer',
-      headers: { Authorization: 'Bearer ' + pending.receipt, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      headers: { ...versionHeader(h.pluginVersion), Authorization: 'Bearer ' + pending.receipt, 'Content-Type': 'application/json' },
+      body: JSON.stringify(includeVersion ? {...body,clientVersion:h.pluginVersion} : body),
       signal: abort.signal,
     });
     if (!r.ok) {
       await r.body?.cancel().catch(() => {});
+      if (r.status === 426) {
+        const minimum = r.headers.get('X-PaperBridge-Minimum');
+        // Pre-0.19 allowlisted reverse proxies may strip the new header.
+        // Only a 426 from the group can opt in to a single idempotent retry
+        // with the same request ID. Never change the body sent to old servers.
+        if (!includeVersion && meets(h.pluginVersion,minimum) &&
+            String(h.Zotero.Users.getCurrentUserID()||'')===userId)
+          return api(h,pending,action,true);
+        const e = new GateError('update_required',300000);
+        if (stableVersion(minimum)) e.minimum = minimum;
+        throw e;
+      }
       const retry = Number(r.headers?.get('Retry-After'));
       throw new GateError(
         (

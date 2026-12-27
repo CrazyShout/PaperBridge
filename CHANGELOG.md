@@ -1,5 +1,12 @@
 # PaperBridge changes
 
+## 0.19.0 · Per-release upgrade requirements
+
+- Give the primary administrator a version selector, an impact estimate and an individual optional, reminder or required setting for each release. New releases are optional by default.
+- Offer a checked one-click update on supported Zotero desktops. Closing the prompt preserves local access and pending work. Cloud access requires a compatible version once a requirement takes effect.
+- Keep group approvals, upload settings and Zotero update preferences unchanged. Administrators can see the last reported version for each device.
+- Start with an empty rule set. Update devices running 0.18.0 or older once through ordinary plugin updates before relying on the new dialog.
+
 ## 0.18.0 · Upload history, device progress and faster reads
 
 - Show authorized members who first published a visible attachment, its local title and its recorded publication time. Keep unknown times explicit.

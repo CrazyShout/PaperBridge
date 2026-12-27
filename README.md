@@ -14,11 +14,13 @@
 
 已授权设备升级后保留原绑定。通用版可识别简介带 `[PaperBridge]` 的已加入群组，仍需管理员提供的设置。也可直接从「工具 → PaperBridge → 导入服务器设置或邀请…」选择 `.paperbridge` 文件。一次连接一个群组，其余群组和个人文库沿用原设置。
 
-[下载 0.18.0 通用版](https://github.com/CrazyShout/PaperBridge/releases/download/v0.18.0/PaperBridge-0.18.0.xpi) · [公开稳定版](https://github.com/CrazyShout/PaperBridge/releases/latest) · [适用版本](docs/supported-builds.md) · [组员与管理员指南](docs/membership.zh-CN.md)
+[下载 0.19.0 通用版](https://github.com/CrazyShout/PaperBridge/releases/download/v0.19.0/PaperBridge-0.19.0.xpi) · [公开稳定版](https://github.com/CrazyShout/PaperBridge/releases/latest) · [适用版本](docs/supported-builds.md) · [组员与管理员指南](docs/membership.zh-CN.md)
 
 从 0.16.1 起，主管理员可以直接导出组内 XPI。仅在群组内分享，它包含服务器地址。公开安装包不含具体群组设置。
 
 **自动更新**　从 0.12.1 起，Zotero 使用 GitHub 最新稳定版的更新清单，按你的插件更新偏好安装兼容版本。「工具 → PaperBridge → 更多操作 → 检查更新与兼容性…」可以查看版本、自动更新状态与可用更新。详情见[升级说明](docs/README.zh-CN.md#升级与兼容性)。
+
+**群组版本要求**　0.19.0 起，主管理员在「工具 → PaperBridge → 成员管理… → 版本要求」为每一版选择「可选」「仅提醒」或「必须升级」。所有新版本默认可选。已授权设备覆盖安装即可。0.18.0 及以前的设备需要先更新一次才能收到弹窗。见[设置与撤销](docs/membership.zh-CN.md#版本要求)。
 
 **阅读**　展开条目，双击附件。插件只管理指定群组里的附件。个人文库和其他群组保留原同步设置。
 

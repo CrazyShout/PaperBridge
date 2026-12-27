@@ -1,3 +1,4 @@
+import { clientPolicies, clientVersion, deviceRule, requireVersion, setClientPolicy } from './client-policy.mjs';
 import { usageReader } from './usage.mjs';
 import { groupPolicy, setGroupPolicy } from './policy.mjs';
 import { isIP } from 'node:net';
@@ -206,7 +207,7 @@ async function verifyAccount(store, c, authority, account, write, guard) {
   guard.check();
   if (grant.userId !== guard.userId || (write && !grant.write)) throw denied();
 }
-async function apply(store, c, authority, input, receipt) {
+async function apply(store, c, authority, input, receipt, version) {
   validateApplication(input);
   const { db } = store,
     m = c.membership;
@@ -217,6 +218,8 @@ async function apply(store, c, authority, input, receipt) {
     input.bearerHash === sha(receipt)
   )
     throw denied();
+  const compatible = () => requireVersion(db,c,version);
+  compatible();
   const existing = () => db.prepare('SELECT * FROM applications WHERE request_id=?').get(input.requestId);
   const retry = () => {
     const row = existing();
@@ -247,6 +250,7 @@ async function apply(store, c, authority, input, receipt) {
   )
     throw fail(409, 'application_conflict');
   const check = () => {
+    compatible();
     const current = sponsor(store, c);
     if (current.owner !== account.owner || current.sealed !== account.sealed) throw denied();
   };
@@ -323,10 +327,11 @@ function view(store, c, manager, who, withUsage) {
   return {
     ...(metrics ? {
       stats: {version:1, now:metrics.now, total:metrics.total},
-      ...(manager === 'owner' ? { ownerUsage: metrics.read(m.adminDevice) } : {}),
+      clientPolicies: clientPolicies(db,c,metrics.now),
+      ...(manager === 'owner' ? { ownerUsage: metrics.read(m.adminDevice), ownerVersion:metrics.version(m.adminDevice) } : {}),
       legacyMore: legacy.length>128,
       legacy: legacy.slice(0,128).map(d=>({
-        id:d.id, userId:d.recipient, role:d.canwrite?'member':'reader', usage:metrics.read(d.id),
+        id:d.id, userId:d.recipient, role:d.canwrite?'member':'reader', usage:metrics.read(d.id), clientVersion:metrics.version(d.id),
       })),
     } : {}),
     role: manager,
@@ -335,7 +340,7 @@ function view(store, c, manager, who, withUsage) {
     items: rows.map((row) => {
       const { name, email } = JSON.parse(store.unseal(row.contact));
       return {
-        ...(metrics && row.status==='approved' ? {usage:metrics.read(row.request_id)} : {}),
+        ...(metrics && row.status==='approved' ? {usage:metrics.read(row.request_id),clientVersion:metrics.version(row.request_id)} : {}),
         id: row.request_id,
         name,
         email,
@@ -351,13 +356,16 @@ function view(store, c, manager, who, withUsage) {
     }),
   };
 }
-async function manage(store, c, authority, token, session, data, withUsage) {
+async function manage(store, c, authority, token, session, data, withUsage, version) {
   const { db } = store,
     m = c.membership;
   const role = roleFor(store, c, session);
   if (!['admin', 'owner'].includes(role) || !session.write) throw denied();
+  const compatible = deviceRule(db,c,session,version);
+  compatible();
   const account = sponsor(store, c);
   const check = () => {
+    compatible();
     const live = store.session(token);
     const current = sponsor(store, c);
     if (
@@ -370,18 +378,21 @@ async function manage(store, c, authority, token, session, data, withUsage) {
     )
       throw denied();
   };
-  if (!['list', 'profile', 'policy', 'approve', 'reject', 'revoke'].includes(data?.action))
+  if (!['list', 'profile', 'policy', 'clients', 'approve', 'reject', 'revoke'].includes(data?.action))
     throw fail(400, 'invalid_application');
   exact(
     data,
     ['list', 'profile'].includes(data.action)
       ? 'action'
+      : data.action === 'clients' ? 'action revision mode minimum graceHours'
       : data.action === 'policy' ? 'action revision mode maxBytes retry'
       : data.action === 'approve'
         ? 'action id role code'
         : 'action id',
   );
+  if (data.action === 'clients' && role !== 'owner') throw denied();
   await verifyAccount(store, c, authority, account, true, { userId: session.userId, check });
+  if (data.action === 'clients') return setClientPolicy(db,c,data,version);
   if (data.action === 'policy') return setGroupPolicy(db,c,session.owner,data);
   if (data.action === 'profile') {
     if (role !== 'owner') throw denied();
@@ -545,11 +556,18 @@ export function membershipHandler(store, c, authority) {
     try {
       if (!token) throw denied();
       const input = await payload(req);
+      let version = req.headers['x-paperbridge-version'];
+      if (!management && input && Object.hasOwn(input,'clientVersion')) {
+        if (!clientVersion(input.clientVersion) || (version!==undefined && version!==input.clientVersion))
+          throw fail(400,'invalid_application');
+        version=input.clientVersion;
+        delete input.clientVersion;
+      }
       if (management) {
         const session = store.session(token);
         expire(store.db);
         return await manage(store, c, authority, token, session, input,
-          req.headers['x-paperbridge-stats'] === '1');
+          req.headers['x-paperbridge-stats'] === '1', version);
       }
       if (req.url === '/v1/apply') {
         if (Date.now() - window >= 60000) {
@@ -558,7 +576,7 @@ export function membershipHandler(store, c, authority) {
         }
         if (++added > 20) throw fail(429, 'application_limit');
         expire(store.db);
-        return await apply(store, c, authority, input, token);
+        return await apply(store, c, authority, input, token, version);
       }
       exact(input, 'requestId siteId groupId action');
       if (
@@ -568,6 +586,7 @@ export function membershipHandler(store, c, authority) {
       )
         throw denied();
       let row = getApplication(store, c.membership, input.requestId, token);
+      if (input.action !== 'cancel' || row.status === 'approved') requireVersion(store.db,c,version);
       if (row.status === 'pending' && row.created <= Date.now() - 7 * DAY) {
         expire(store.db);
         row = getApplication(store, c.membership, input.requestId, token);

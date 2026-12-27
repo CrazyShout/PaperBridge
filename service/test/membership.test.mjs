@@ -604,3 +604,140 @@ test('a disconnected reader cannot count a completed download or recreate revoke
   await new Promise(r=>setTimeout(r,20));
   assert.equal(get(),undefined);
 });
+
+const buildHeader = v => ({'X-PaperBridge-Version':v});
+const release = (minimum='0.19.1',mode='required',revision='initial',graceHours=0) =>
+  ({action:'clients',revision,mode,minimum,graceHours});
+test('a minimum applies to device traffic only; old devices keep their binding and can upgrade',async t=>{
+  const f=await fixture(t);
+  const member=f.client(), admin=f.client('9','admin');
+  for (const d of [member,admin]) {await d.apply();await d.decide();}
+  const owner=buildHeader('0.19.3'), old=buildHeader('0.19.0'), current=buildHeader('0.19.1');
+  const start=await f.http('session',member.token);
+  assert.equal(start.clientPolicy.mode,'off');
+  const before=await f.http('manage',f.admin,{action:'list'},200,{...statsHeaders,...owner});
+  assert.equal(before.clientPolicies.revision,'initial');
+  const role=start.membership.role;
+  await f.http('manage',member.token,release(),403,owner);
+  await f.http('manage',admin.token,release(),403,owner);
+  await f.http('manage',f.sibling,release(),403,owner);
+  await f.http('manage',f.sponsor.token,release(),403,owner);
+  assert.deepEqual((await f.http('manage',admin.token,{action:'list'},200,{...statsHeaders,...owner})).clientPolicies.rules,[]);
+  for (const p of [
+    {minimum:'0.18.0'},{minimum:'0.19.4'},{minimum:'0.019.1'},{minimum:'1.0.0-rc.1'},
+    {minimum:null},{minimum:1},{minimum:[]},{minimum:'0.19.12\n'},{mode:'release'},{graceHours:-1},
+    {graceHours:3600},{graceHours:'24'},{mode:'off',graceHours:24},{mode:'warn',graceHours:72},
+    {link:'https://untrusted.invalid/'},{siteId:f.config.membership.siteId},
+  ]) await f.http('manage',f.admin,{...release(),...p},400,owner);
+  await f.manage(f.admin,release(),400);
+  const live=await f.http('manage',f.admin,release(),200,owner);
+  assert.equal(live.rules.length,1);
+  await f.http('manage',f.admin,release(),409,owner);
+  await f.http('session',secret(),undefined,401);
+  await f.http('session',f.sponsor.token);
+  await f.http('session',f.sibling,undefined,426);
+  await f.http('manage',admin.token,{action:'list'},426,old);
+  for (const v of ['', '0.19.0','0.19.1+extra','00.20.0','20','0.19.2, 0.19.0','0.19.1.0', '0.19.100000']) {
+    const r=await f.http('session',member.token,undefined,426,buildHeader(v));
+    assert.deepEqual(r,{error:'update_required'});
+  }
+  for(const route of ['changes?since=0','uploads?before=0','items/FILE0001','items/FILE0001/content','items/FILE0001/metadata'])
+    await f.http('groups/123/'+route,member.token,undefined,426,old);
+  for(const route of ['packs','items/FILE0001']) {
+    const r=await fetch('http://127.0.0.1:'+f.port+'/v1/groups/123/'+route,
+      {method:'PUT',headers:{Authorization:'Bearer '+member.token},body:'unknown'});
+    assert.equal(r.status,426);
+    assert.equal(r.headers.get('X-PaperBridge-Minimum'),'0.19.1');
+    assert.equal(r.headers.get('Retry-After'),'300');
+    assert.equal((await r.json()).error,'update_required');
+  }
+  assert.equal(f.db.prepare('select count(*) n from operations').get().n,0);
+  await f.http('session',member.token,undefined,426,old);
+  const stats=await f.http('manage',f.admin,{action:'list'},200,{...owner,...statsHeaders});
+  assert.equal(stats.items.find(d=>d.id===member.requestId).clientVersion,'0.19.0');
+  assert.deepEqual(stats.policy,before.policy);
+  assert.equal(f.db.prepare('select count(*) n from device_versions where device_id=?').get(member.requestId).n,1);
+  await f.restart();
+  await f.http('session',member.token,undefined,426);
+  const resumed=await f.http('session',member.token,undefined,200,current);
+  assert.equal(resumed.membership.role,role);
+  assert.equal(resumed.membership.deviceId,member.requestId);
+  await f.http('groups/123/changes?since=0',member.token,undefined,200,current);
+  const optional=await f.http('manage',f.admin,release('0.19.2','off',live.revision),200,owner);
+  assert.equal(optional.rules.length,1);
+  await f.http('session',member.token,undefined,426,old);
+  await f.http('session',member.token,undefined,200,current);
+  const cleared=await f.http('manage',f.admin,release('0.19.1','off',optional.revision),200,owner);
+  assert.equal(cleared.rules.length,0);
+  assert.equal((await f.http('session',member.token)).membership.deviceId,member.requestId);
+});
+test('newer optional releases and scheduled floors coexist, server time decides admission',async t=>{
+  const f=await fixture(t);
+  const a=f.client();await a.apply();await a.decide();
+  const admin=buildHeader('0.20.1');
+  const set=payload=>f.http('manage',f.admin,payload,200,admin);
+  const first=await set(release('0.19.2'));
+  const scheduled=await set(release('0.19.10','required',first.revision,24));
+  const recommended=await set(release('0.20.1','warn',scheduled.revision));
+  assert.equal(recommended.rules.length,3);
+  const read=(v,status=200)=>f.http('session',a.token,undefined,status,buildHeader(v));
+  await read('0.19.1',426);
+  assert.equal((await read('0.19.2')).clientPolicy.minimum,'0.19.10');
+  assert.equal((await read('0.19.10')).clientPolicy.mode,'warn');
+  assert.equal((await read('0.20.1')).clientPolicy.minimum,'0.19.2');
+  const due=scheduled.rules[0].enforceAt;
+  assert.equal(due-scheduled.rules[0].changedAt,86400000);
+  const {clientPolicy,requireVersion}=await import('../client-policy.mjs');
+  assert.equal(clientPolicy(f.db,f.config,'0.19.2',due-1).minimum,'0.19.10');
+  const previous=Date.now;
+  try {
+    Date.now=()=>due-1;
+    requireVersion(f.db,f.config,'0.19.2');
+    Date.now=()=>due;
+    assert.throws(()=>requireVersion(f.db,f.config,'0.19.2'),e=>e.status===426 && e.minimum==='0.19.10');
+    requireVersion(f.db,f.config,'0.19.10');
+  } finally {Date.now=previous;}
+  const lowered=await set(release('0.19.10','off',recommended.revision));
+  assert.equal(lowered.rules.length,2);
+  await read('0.19.1',426);
+  await read('0.19.2');
+});
+test('only live owner can change requirements; denied requests never grant, cancel remains available',async t=>{
+  const f=await fixture(t);
+  const pending=f.client(), approved=f.client('9'), fresh=f.client('10');
+  await pending.apply();await approved.apply();await approved.decide();
+  const header=buildHeader('0.19.1');
+  const payload=release();
+  f.state.owner=8;
+  await f.http('manage',f.admin,payload,403,header);
+  f.state.owner=7;
+  await f.http('manage',f.admin,payload,200,header);
+  await fresh.apply(426);
+  await pending.status('status',426);
+  assert.equal((await pending.status('cancel')).status,'cancelled');
+  await approved.status('status',426);
+  await approved.status('cancel',426);
+  await approved.status('status',404,secret());
+  assert.equal((await f.http('apply',fresh.receipt,fresh.input,200,header)).status,'pending');
+  await f.http('session',approved.token,undefined,200,header);
+  assert.equal(f.db.prepare('SELECT version FROM device_versions WHERE device_id=?').get(approved.requestId).version,'0.19.1');
+  await f.http('manage',f.admin,{action:'revoke',id:approved.requestId},200,header);
+  assert.equal(f.db.prepare('SELECT version FROM device_versions WHERE device_id=?').get(approved.requestId),undefined);
+  await f.http('session',approved.token,undefined,401,header);
+});
+test('a newly required release stops a pending official check, not a cached approval',async t=>{
+  const f=await fixture(t);
+  const actor=f.client();await actor.apply();await actor.decide();
+  const entered=Promise.withResolvers(),resume=Promise.withResolvers();
+  const inspect=f.authority.inspect.bind(f.authority);
+  f.authority.inspect=async(...a)=>{
+    if(a[5]?.recipient==='8'){entered.resolve();await resume.promise;}
+    return inspect(...a);
+  };
+  const wait=f.http('session',actor.token,undefined,426);
+  await entered.promise;
+  try {await f.http('manage',f.admin,release(),200,buildHeader('0.19.1'));}
+  finally {resume.resolve();}
+  assert.equal((await wait).error,'update_required');
+  assert.equal(f.db.prepare('select count(*) n from device_usage where device_id=?').get(actor.requestId).n,0);
+});

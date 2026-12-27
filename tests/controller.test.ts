@@ -1816,3 +1816,30 @@ test('overlapping reader and preview opens share one transfer, with no retained 
   await assert.rejects(f.c.ensure(f.item));
   await f.c.stop();
 });
+
+test('required update keeps verified local papers readable and retains the retry queue',async()=>{
+  const {c,item,file,bytes,manifest,z}=await dailyHarness();
+  const host=c.h;
+  host.setTimeout=(()=>0) as any;
+  const key=identityKey(c.identity(item));
+  c.state.hints={[key]:manifest};
+  await writeFile(file,bytes);
+  await c.initialize();
+  try {
+    (c.transport as any).recordUpdate({kind:'required',minimum:'0.19.1'});
+    const counts=JSON.stringify(c.state.tasks);
+    assert.equal(await c.ensure(item),file);
+    assert.equal(JSON.stringify(c.state.tasks),counts);
+    assert.equal(z.Sync.Storage.Local.getEnabledForLibrary(item.libraryID),false);
+    assert.throws(()=>c.writable(item),/update_required/);
+    assert.match(c.statusText(),/0\.19\.1/);
+    await unlink(file);
+    c.transport.download=async()=>{throw new GateError('update_required',300000);};
+    await assert.rejects(c.ensure(item),/update_required/);
+    assert.equal(c.state.tasks[key].kind,'download');
+    assert.equal(c.state.tasks[key].state,'retry_wait');
+    const job=c.state.tasks[key].operationId;
+    await (c as any).runQueue();
+    assert.equal(job,c.state.tasks[key].operationId);
+  } finally {await c.stop();}
+});

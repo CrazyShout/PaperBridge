@@ -268,3 +268,15 @@ test('renewal rechecks local revocation after asynchronous upstream checks', asy
   await assert.rejects(renewSponsor(f.store, cfg, authority), /sponsor_not_unique|sponsor_changed/);
   assert.equal(f.store.db.prepare('SELECT count(*) n FROM sponsor_leases').get().n, 0);
 });
+
+test('a blocked legacy activation can be retried without losing its invitation',async t=>{
+  const f=await setup(t);
+  const invite=await f.create();
+  const {setClientPolicy}=await import('../client-policy.mjs');
+  f.config.membership={groupId:'123',siteId:randomUUID()};
+  setClientPolicy(f.store.db,f.config,{revision:'initial',mode:'required',minimum:'0.19.0',graceHours:0},'0.19.0');
+  await assert.rejects(f.activate(invite),e=>e.code==='update_required'&&e.status===426);
+  assert.throws(()=>f.store.session(f.deviceToken),/needs_auth/);
+  await redeem(f.store,f.config,f.authority,{...invite,device:pub('B'),bearerHash:sha(f.deviceToken)},'0.19.0');
+  assert.equal(f.store.session(f.deviceToken).issuer,'7');
+});

@@ -31,6 +31,7 @@ export type TaskState =
 export class GateError extends Error {
   code: string;
   retryAfterMs?: number;
+  minimum?: string;
   constructor(code: string, retryAfterMs?: number) {
     super(`PaperBridge: ${code}`);
     this.name = 'GateError';

@@ -1006,3 +1006,56 @@ test('a pending auxiliary socket cannot be claimed by a different bearer or reus
     assert.ok(pending.every(r=>r.destroyed));
   } finally {pool.close()}
 });
+
+test('changing the version floor during a pack prevents commit; upgrade reuses the staged object',async t=>{
+  const {setClientPolicy}=await import('../client-policy.mjs');
+  const f=await fixture(t);
+  const gate=Promise.withResolvers();f.state.hold=gate.promise;
+  const first=f.send();
+  try {
+    for(let n=0;n<300&&!f.state.puts;n++)await new Promise(r=>setTimeout(r,10));
+    assert.equal(f.state.puts,1);
+    setClientPolicy(f.db,f.config,{minimum:'0.19.1',mode:'required',graceHours:0,revision:'initial'},'0.19.1');
+  } finally {gate.resolve();}
+  const denied=await first;
+  assert.equal(denied.status,426);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM publications').get().n,0);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM manifests').get().n,0);
+  assert.equal((await f.send()).status,426);
+  const r=await f.call('packs',{method:'PUT',body:bytes,headers:{'X-PaperBridge-Version':'0.19.1',
+    'Content-Type':packType,'X-PaperBridge-Auto':f.policy.generation,'X-PaperBridge-Pack':JSON.stringify(rows)}});
+  assert.equal(r.status,200);
+  assert.equal((await r.json()).entries.length,3);
+  assert.equal(f.state.puts,1);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM publications').get().n,3);
+  assert.equal((await f.get()).status,426);
+  const ok=await f.call('items/FILE0001/content',{headers:{'X-PaperBridge-Version':'0.19.1','X-PaperBridge-Reader':'8/unit_test_ns'}});
+  assert.deepEqual(Buffer.from(await ok.arrayBuffer()),html);
+});
+test('all eight active or queued requests obey an intervening required update', {timeout:10000},async t=>{
+  const {setClientPolicy}=await import('../client-policy.mjs');
+  const f=await fixture(t,8);
+  assert.equal((await f.send()).status,200);
+  const gate=Promise.withResolvers(), entered=Promise.withResolvers();
+  f.state.readGate=gate;
+  f.state.readStarted=Promise.withResolvers();
+  let count=0;
+  f.server.on('request',()=>{if(++count===8)entered.resolve();});
+  const read=(d,v)=>f.call('items/FILE0001/content',{headers:{
+    Authorization:'Bearer '+d.token,'X-PaperBridge-Reader':d.user+'/unit_test_ns',
+    'X-PaperBridge-SHA256':sha(html),'X-PaperBridge-Version':v}});
+  const jobs=[read(f.devices[0],'0.19.0')];
+  try{
+    await f.state.readStarted.promise;
+    jobs.push(...f.devices.slice(1).map((d,i)=>read(d,i%2?'0.19.0':'0.19.1')));
+    await entered.promise;
+    setClientPolicy(f.db,f.config,{minimum:'0.19.1',mode:'required',graceHours:0,revision:'initial'},'0.19.1');
+  }finally{gate.resolve();}
+  for(const [i,r]of (await Promise.all(jobs)).entries()){
+    assert.equal(r.status,i%2?200:426);
+    if(i%2)assert.deepEqual(Buffer.from(await r.arrayBuffer()),html);
+    else assert.equal((await r.json()).error,'update_required');
+  }
+  assert.equal(f.db.prepare('SELECT sum(downloads) n FROM device_usage').get().n,4);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM client_policy').get().n,1);
+});

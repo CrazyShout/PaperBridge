@@ -1,6 +1,12 @@
 # Security and private reports
 
-This development build is intended for private or explicitly configured closed-membership groups with a trusted host operator. The plugin uses privileged Zotero interfaces. Verify the package and exact runtime build. Back up the profile and use a private operating-system account. Versions 0.12 through 0.14 support the current Zotero profile. While active, it suspends native file transfers only in the one bound group. Unsupported file types in that group stay local. Disabling or uninstalling restores the original behavior, including any existing native upload settings.
+This development build is intended for private or explicitly configured closed-membership groups with a trusted host operator. The plugin uses privileged Zotero interfaces. Verify the package and exact runtime build. Back up the profile and use a private operating-system account. Versions 0.12 through 0.19 support the current Zotero profile. While active, it suspends native file transfers only in the one bound group. Unsupported file types in that group stay local. Disabling or uninstalling restores the original behavior, including any existing native upload settings.
+
+## Per-release requirements
+
+Treat version strings as self-reported compatibility data. They grant no authority and provide no proof of binary identity. A group can select a stable version, but cannot specify an update host or executable. On supported builds, the upgrade button checks the tagged GitHub feed, exact link, version, host compatibility and SHA-256. Zotero verifies the downloaded bytes. The installer also checks the extension identity and update channel. The feed and package share a release origin. Protect the release account and review published assets.
+
+A required update pauses the bound group’s cloud access for older devices. It leaves local access, other libraries and normal update preferences intact. Operators should keep a working owner installation and a protected backup. See [recovery](docs/operations.md).
 
 ## Automatic publication (0.14)
 

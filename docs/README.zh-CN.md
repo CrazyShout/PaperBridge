@@ -1,16 +1,25 @@
-# PaperBridge 0.18.0 · 日常 Zotero 使用指南
+# PaperBridge 0.19.0 · 日常 Zotero 使用指南
 
 使用日常 Zotero 登录自己的账号，加入管理员指定的群组。插件使用当前文库的原条目、附件和批注，无需另开窗口或创建文库。
 
-[下载 PaperBridge-0.18.0.xpi](https://github.com/CrazyShout/PaperBridge/releases/download/v0.18.0/PaperBridge-0.18.0.xpi) · [GitHub 稳定版与 SHA256SUMS.txt](https://github.com/CrazyShout/PaperBridge/releases/latest)
+[下载 PaperBridge-0.19.0.xpi](https://github.com/CrazyShout/PaperBridge/releases/download/v0.19.0/PaperBridge-0.19.0.xpi) · [GitHub 稳定版与 SHA256SUMS.txt](https://github.com/CrazyShout/PaperBridge/releases/latest)
 
 本版适用于已验证的 Zotero 10.0.11（macOS 和 Windows 11 x64）。Mac 在「Zotero → 设置 → 同步」登录，Windows 在「编辑 → 设置 → 同步」登录。请保留原有文件同步设置。
 
 > **主管理员和组员请先看[设备申请与管理指南](membership.zh-CN.md)。** 组内安装包和通用设置仅限组内分享，个人邀请和本机回执请妥善保管。
 
+## 收到升级提示
+
+- **仅提醒**允许继续使用。设有期限时，请在窗口显示的时间前升级。
+- **必须升级**生效后，点「立即升级」。Zotero 会核验并安装指定版本，重新连上群组后恢复传输。点「返回 Zotero」可以继续处理本地文件和个人文库。重开升级窗口请点顶部 PaperBridge 按钮。
+- 如遇下载失败，请点「重试升级」，或在「工具 → 插件」中安装管理员提供的兼容版本。保留原插件配置和已有授权。
+- 0.18.0 及更早版本无法接收此弹窗。请先通过 Zotero 插件更新或覆盖安装本页的通用版。已授权设备无需再申请。
+
+主管理员请参阅[版本要求](membership.zh-CN.md#版本要求)。该设置只控制当前群组的 PaperBridge 云端功能。每个人原来的 Zotero 自动更新偏好仍然生效。
+
 ## 看谁上传了附件
 
-升级到 0.18.0 后，在 Zotero 主窗口打开「工具 → PaperBridge → 群组上传记录…」。每行显示首次发布该附件的账号、时间、标题、类型和大小。点「定位」选中本机的对应条目，点「下一页」查看更早记录。旧附件可能显示「时间未记录」。
+升级到 0.19.0 后，在 Zotero 主窗口打开「工具 → PaperBridge → 群组上传记录…」。每行显示首次发布该附件的账号、时间、标题、类型和大小。点「定位」选中本机的对应条目，点「下一页」查看更早记录。旧附件可能显示「时间未记录」。
 
 没有看到菜单时，先点「检查服务连接」。这项功能要求服务端也已升级、设备已获准加入且当前账号仍有权限。只有标题未同步时，先做一次 Zotero 同步，再在记录页刷新。
 

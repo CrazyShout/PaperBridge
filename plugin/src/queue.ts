@@ -29,7 +29,7 @@ export function failed(task: Task, code: string, now = Date.now(), retryAfterMs 
     task.auto &&
     !task.auto.retry &&
     task.state === 'retry_wait' &&
-    !['plugin_stopped', 'sync_busy', 'source_changing'].includes(code)
+    !['plugin_stopped', 'sync_busy', 'source_changing', 'update_required'].includes(code)
   )
     task.state = 'blocked';
   if (automatic(task)) task.nextAttemptAt = now + Math.max(backoff, retryAfterMs);

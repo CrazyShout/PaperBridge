@@ -1,3 +1,5 @@
+import { activeFloor, meets, parseVersionList, releaseChoices, stableVersion, type UpdateNotice } from './client-version.ts';
+import { verifyPublishedPackage, updateForGroup } from './updates.ts';
 import { suggestedContact, verificationText, parseVerification, type GroupChoice } from './join.ts';
 import { usageView, date, bytes } from './usage.ts';
 import { parsePolicy, policyModes } from './policy.ts';
@@ -164,6 +166,58 @@ function layout(win: any, title: string, subtitle: string, size: number, onClose
   done.focus();
   return { el, row, body, field, button, choose, close, warn, muted, primary, shade, top, heading, panel, done, message };
 }
+
+// Closing the dialog only returns to Zotero. It never releases the group
+// transfer gate. Reopen it on the next cloud operation until a live check
+// succeeds with a compliant build or the owner withdraws the rule.
+export function upgradePanel(win:any, h:Host, notice:UpdateNotice, live:()=>boolean) {
+  if (!live() || win.closed || !win.document?.createElementNS) return;
+  const old = win.document.getElementById('paperbridge-panel');
+  if (old?.getAttribute('data-upgrade') === notice.kind + '/' + notice.minimum) return;
+  const mandatory = notice.kind === 'required';
+  const title = mandatory ? '需要升级 PaperBridge' : '有新的群组版本';
+  const ui = layout(win,title,'',452,()=>{});
+  const {body,el,button,muted} = ui;
+  ui.shade.setAttribute('data-upgrade',notice.kind + '/' + notice.minimum);
+  ui.panel.style.cssText += 'box-sizing:border-box;padding:22px clamp(16px, 3vw, 26px);overflow-wrap:anywhere';
+  ui.done.textContent = mandatory ? '返回 Zotero' : '关闭';
+  if (mandatory) ui.done.title = '离开本窗口，群组云端传输仍保持暂停';
+  const from = stableVersion(h.pluginVersion) ? h.pluginVersion : '旧版';
+  const target = stableVersion(notice.minimum) ? notice.minimum : '';
+  el(body,'div','当前 '+from+(target?'　→　'+target:''),
+    'font-size:16px;font-weight:650;color:#1549aa;background:#eef4ff;padding:13px 16px;border-radius:7px');
+  el(body,'div',mandatory ? '本组要求使用新版。升级并通过连接检查后，才能继续上传和下载。'
+    : notice.kind==='scheduled' ? '请在 '+new Date(notice.deadline!).toLocaleString()+' 前升级，届时旧版将暂停本组的云端传输。'
+    : '本次升级可选。你可以继续使用当前版本。',
+    'font-size:15px;line-height:1.65;margin:15px 0 8px;color:#152741');
+  muted(body,'已下载的附件和待办会保留，个人文库可继续使用。已授权设备无需重新申请。');
+  const ok=()=>ui.shade.isConnected && !win.closed && live();
+  const action = button(body, target ? '立即升级' : '打开插件管理器', async ()=>{
+    if (!ok() || action.disabled) return;
+    if (!target) {
+      const manager = win.document.getElementById('menu_addons');
+      if (manager) manager.dispatchEvent(new win.Event('command'));
+      else ui.warn('请在「工具 → 插件」中更新 PaperBridge。');
+      return;
+    }
+    action.disabled=true;
+    action.textContent='正在核验并安装…';
+    ui.warn('');
+    try {
+      const message=await updateForGroup(h,win,notice,ok);
+      if (ok() && message) ui.warn(message);
+    } finally {
+      if (ok()) {
+        action.disabled=false;
+        action.textContent='重试升级';
+      }
+    }
+  },ui.primary+'width:100%;margin:18px 0 8px;');
+  action.id='paperbridge-upgrade-now';
+  muted(body,target ? '由 Zotero 从 PaperBridge 的 GitHub 正式发布页安装。' : '请在插件管理器中检查更新。');
+  action.focus();
+}
+
 
 export function chooseGroup(win: any, choices: GroupChoice[]): Promise<GroupChoice | undefined> {
   return new Promise((resolve) => {
@@ -453,6 +507,17 @@ export async function managePanel(
     #paperbridge-panel .pb-admin .pb-content {padding:0 var(--gutter) 6px}
     #paperbridge-panel .pb-admin .pb-hint {font-size:13px;line-height:1.6;color:var(--sub);overflow-wrap:anywhere}
     #paperbridge-panel .pb-admin .pb-member {padding:21px 0}
+    #paperbridge-panel .pb-admin .pb-version-head {display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 12px;margin:21px 0 12px}
+    #paperbridge-panel .pb-admin .pb-version-head strong {font-size:21px;font-weight:660;font-variant-numeric:tabular-nums}
+    #paperbridge-panel .pb-admin .pb-version-head .pb-hint:last-child {margin-left:auto}
+    #paperbridge-panel .pb-admin .pb-rules {border-top:1px solid var(--line);max-height:142px;overflow-y:auto;margin-bottom:13px}
+    #paperbridge-panel .pb-admin .pb-rule {display:flex;align-items:baseline;gap:8px 24px;flex-wrap:wrap;font-variant-numeric:tabular-nums;
+      font-size:14px;padding:9px 0;border-bottom:1px solid var(--line)}
+    #paperbridge-panel .pb-admin .pb-impact {padding:12px 15px;margin-bottom:12px;background:#f1f5fc;border-radius:6px;
+      color:#233e69;font-size:14px;line-height:1.6;overflow-wrap:anywhere}
+    #paperbridge-panel .pb-admin .pb-version-low {color:#9e4214;font-weight:600}
+    #paperbridge-panel .pb-admin select:disabled {opacity:.55}
+    #paperbridge-panel .pb-admin .pb-primary:disabled {opacity:.6;cursor:default}
     #paperbridge-panel .pb-admin .pb-matched {box-shadow:inset 3px 0 #1456cd;padding-inline-start:12px}
     #paperbridge-panel .pb-admin .pb-member+.pb-member {border-top:1px solid var(--line)}
     #paperbridge-panel .pb-admin .pb-summary {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:14px}
@@ -547,7 +612,7 @@ export async function managePanel(
   decorate(body, 'body');
 
   const ok = () => ui.shade.isConnected && live();
-  let initial = true;
+  let initial = true, noticeSaved = false, editVersion='';
   let tab = 'pending',
     busy = false,
     version = 0;
@@ -584,7 +649,7 @@ export async function managePanel(
           Object.hasOwn(list, 'ownerUsage') && !all.some(d=>d.id === me.deviceId)) {
         all.push({id:me.deviceId, userId:String(h.Zotero.Users.getCurrentUserID()),
           name:'我的设备', email:'当前 Zotero', status:'approved', ownerDevice:true, self:true,
-          requested:'admin', role:'admin', legacy:true, usage:list.ownerUsage});
+          requested:'admin', role:'admin', legacy:true, usage:list.ownerUsage, clientVersion:list.ownerVersion});
       }
       if (initial && !all.some(d=>d.status==='pending') && all.some(d=>d.status==='approved')) tab='approved';
       initial=false;
@@ -592,6 +657,8 @@ export async function managePanel(
       meta.replaceChildren();
       block(meta, 'id', '群组 ' + list.groupId);
       block(meta, 'id', '本机 · ' + names[list.role as 'admin' | 'owner']);
+      const releases=list.clientPolicies!==undefined ? parseVersionList(list.clientPolicies) : undefined;
+      if (!releases && tab==='clients') tab='approved';
       const tabs = block(body, 'nav');
       const addTab = (id: string, label: string, count?: number) => {
         const control = action(tabs, label, () => {
@@ -604,8 +671,151 @@ export async function managePanel(
       addTab('pending', '待审批', all.filter((d: any) => d.status === 'pending').length);
       addTab('approved', '已授权', all.filter((d: any) => d.status === 'approved').length);
       if (list.policy) addTab('policy', '群组同步设置');
+      if (releases && stableVersion(h.pluginVersion)) addTab('clients','版本要求');
       action(tabs, '刷新', () => void reload(), 'quiet');
       const content = block(body, 'content');
+      if (tab==='clients') {
+        if (!releases || !stableVersion(h.pluginVersion)) throw new GateError('invalid_client_policy');
+        const meVersion=h.pluginVersion;
+        const approved=all.filter(d=>d.status==='approved' && !d.ownerDevice);
+        const versionOf=(d:any)=>d.clientVersion ?? d.usage?.clientVersion;
+        const targets=releaseChoices(meVersion,releases.rules,approved.map(versionOf));
+        const floor=activeFloor(releases.rules,releases.now);
+        const liveLabel=(r:typeof releases.rules[number])=>r.mode==='warn' ? '仅提醒' :
+          r.enforceAt>releases.now ? '将于 '+date(r.enforceAt,releases.now)+' 生效' : '必须升级';
+        const current=block(content,'version-head');
+        block(current,'hint','当前最低版本');
+        el(current,'strong',floor||'未限制');
+        block(current,'hint','我的版本　'+meVersion);
+        if (releases.rules.length) {
+          const rules=block(content,'rules');
+          for (const r of releases.rules) {
+            const row=block(rules,'rule');
+            el(row,'strong',r.minimum);
+            block(row,'hint',liveLabel(r));
+          }
+        }
+        block(content,'hint','新版本默认可选。把某一版设为必须升级后，已达到该版本的设备可以跳过后续小版本。');
+        if (list.role!=='owner' || me?.role!=='owner') {
+          block(content,'note','仅主管理员可更改版本要求。');
+          return;
+        }
+        const controls=block(content,'options');
+        const target=field(controls,'选择版本','select');
+        for (const v of targets) {
+          const rule=releases.rules.find(r=>r.minimum===v);
+          el(target,'option',v+(v===meVersion?' · 当前版本':'')+' · '+(rule?liveLabel(rule):'可选')).value=v;
+        }
+        el(target,'option','其他已发布版本…').value='other';
+        const method=field(controls,'更新要求','select');
+        for (const [key,label] of [['off','可选'],['warn','仅提醒'],['required','必须升级']])
+          el(method,'option',label).value=key;
+        const when=field(controls,'生效时间','select');
+        for (const [key,label] of [['0','立即生效'],['24','24 小时后'],['72','3 天后'],['168','7 天后']])
+          el(when,'option',label).value=key;
+        let custom:any;
+        const impact=block(content,'impact');
+        impact.setAttribute('role','status');
+        block(content,'hint','0.18.0 及更早版本不报告版本号，也无法弹出升级窗口。强制生效后，未上报的旧版同样会暂停云端传输，请先通知成员。');
+        const footer=block(content,'footer');
+        const hint=block(footer,'hint','不改变 Zotero 的自动更新偏好。');
+        const save=action(footer,'保存版本要求',applyRequirement,'primary');
+        const value=()=>target.value==='other' ? custom?.value?.trim() : target.value;
+        const enabled=()=>stableVersion(value()) && meets(value(),'0.19.0') && meets(meVersion,value());
+        const measure=()=>{
+          ui.warn('');
+          const min=value();
+          const selected=releases.rules.find(r=>r.minimum===min);
+          const must=method.value==='required';
+          when.disabled=!must;
+          if (!must) when.value='0';
+          const other=activeFloor(releases.rules.filter(r=>r.minimum!==min),releases.now);
+          const effective=must && meets(min,other || '0.19.0') ? min : other;
+          const below=approved.filter(d=>stableVersion(versionOf(d)) && !meets(versionOf(d),min)).length;
+          const unknown=approved.filter(d=>!stableVersion(versionOf(d))).length;
+          const impacted='已上报且低于此版本 '+below+' 台，未上报 '+unknown+' 台。'+(list.legacyMore?'另有早期设备未列出。':'');
+          const same=!!selected && selected.mode===method.value && (!must || (selected.enforceAt<=releases.now && when.value==='0'));
+          save.disabled=!enabled() || (!selected && method.value==='off') || same;
+          const consequence=must ? '低于 '+min+' 的设备需升级后才能继续使用本组云端功能。' :
+            method.value==='warn' ? '只向支持提醒的旧设备显示通知。' : selected ? '取消本版本的要求。' : '此版本可选，不会新增升级要求。';
+          impact.textContent=enabled()?consequence+(effective && effective!==min ? '其他规则仍要求至少 '+effective+'。' : '')+
+            ' '+impacted : '请输入 0.19.0 至 '+meVersion+' 之间的三段式正式版本号。';
+          if (must && selected?.mode==='required' && selected.enforceAt>releases.now && when.value==='0')
+            impact.textContent='当前尚在宽限期，保存将提前至立即生效。'+impact.textContent;
+          hint.textContent=enabled() && selected && selected.mode==='required' && method.value!=='required' ?
+            '保存后将解除此版本的强制要求。' : '不改变 Zotero 的自动更新偏好。';
+        };
+        const select=()=>{
+          const rule=releases.rules.find(r=>r.minimum===value());
+          method.value=rule?.mode??'off';
+          when.value='0';
+          measure();
+        };
+        target.addEventListener('change',()=>{
+          custom?.parentElement?.remove();
+          custom=undefined;
+          if (target.value==='other') {
+            custom=field(controls,'正式版本号','text',17);
+            controls.insertBefore(custom.parentElement,method.parentElement);
+            custom.parentElement.style.gridColumn='1 / -1';
+            custom.placeholder='例如 0.19.1';
+            custom.addEventListener('input',select);
+            custom.focus();
+          }
+          select();
+        });
+        method.addEventListener('change',measure);
+        when.addEventListener('change',measure);
+        target.value=targets.includes(editVersion) ? editVersion : meVersion;
+        select();
+        if (noticeSaved) {
+          hint.textContent='已保存版本要求。';
+          noticeSaved=false;
+        }
+        async function applyRequirement() {
+          if (!ok() || busy || save.disabled || !enabled() || !releases) return;
+          const minimum=value(), mode=method.value, graceHours=mode==='required'?Number(when.value):0;
+          const before=releases.rules.find(r=>r.minimum===minimum);
+          const confirmText='群组 '+list.groupId+' · PaperBridge '+minimum+' · '+
+            method.selectedOptions[0].textContent+(mode==='required'?' · '+when.selectedOptions[0].textContent:'')+
+            '\n\n'+impact.textContent+(mode==='required'?'\n\n未上报版本的旧设备也将受限，需手动通知。':'')+
+            '\n\n确认保存？';
+          if (!h.Services.prompt.confirm(win,'PaperBridge · 版本要求',confirmText) || !ok() || busy) return;
+          busy=true;
+          const guards=[target,method,when,save,custom,...Array.from(tabs.querySelectorAll('button'))].filter(Boolean);
+          for (const control of guards) control.disabled=true;
+          let changed=false;
+          try {
+            if (mode!=='off' && !(before?.mode==='required' && mode==='warn')) {
+              save.textContent='核验正式版…';
+              try { await verifyPublishedPackage(h,minimum); }
+              catch { ui.warn('无法核验此版本的 GitHub 正式安装包。请确认已发布且兼容后再试。原有要求未改动。');return; }
+            }
+            if (!ok() || !content.isConnected || transport.session?.membership?.role!=='owner')return;
+            save.textContent='正在保存…';
+            const result=parseVersionList(await transport.manage({
+              action:'clients',revision:releases.revision,minimum,mode,graceHours,
+            }));
+            if (result.revision===releases.revision ||
+                (result.rules.find(r=>r.minimum===minimum)?.mode??'off')!==mode)
+              throw new GateError('invalid_client_policy');
+            editVersion=minimum;
+            noticeSaved=true;
+            changed=true;
+          } catch (e) { if (ok())error(e); }
+          finally {
+            busy=false;
+            if (ok() && content.isConnected) {
+              for (const control of guards) control.disabled=false;
+              when.disabled=method.value!=='required';
+              save.textContent='保存版本要求';
+            }
+          }
+          if (changed && ok()) await reload();
+        }
+        return;
+      }
+
       if (tab === 'policy') {
         const cap = transport.session?.maxBytes ?? 0;
         const current = parsePolicy(list.policy, cap);
@@ -747,6 +957,14 @@ export async function managePanel(
         const stamp = block(identity, 'stamp');
         block(stamp, 'id', 'Zotero ID ' + d.userId);
         block(stamp, 'id', '设备 ' + d.id.slice(0, 8));
+        if (!pending && releases) {
+          const ver=d.clientVersion ?? d.usage?.clientVersion;
+          const need=activeFloor(releases.rules,releases.now);
+          const stale=need && !meets(ver,need);
+          const label=stableVersion(ver)?'PaperBridge '+ver:'版本未上报';
+          const versionTag=block(stamp,'id',label+(stale?' · 需升级':''));
+          if (stale) versionTag.classList.add('pb-version-low');
+        }
         if (!d.legacy) block(stamp, 'id', new Date(d.created).toLocaleString('zh-CN', {
           year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
         }));

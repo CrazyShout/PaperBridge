@@ -1,3 +1,4 @@
+import { stableVersion, versionHeader } from './client-version.ts';
 import { GateError } from '../../shared/model.ts';
 import { validateConfig, tokenDigest } from './state.ts';
 import { Files } from './files.ts';
@@ -601,7 +602,7 @@ export async function enrollDevice(h: Host, win: any, invite: Invitation, active
         credentials: 'omit',
         cache: 'no-store',
         signal: abort.signal,
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...versionHeader(h.pluginVersion), 'Content-Type': 'application/json' },
         body: JSON.stringify({
           userId,
           groupId,
@@ -612,6 +613,14 @@ export async function enrollDevice(h: Host, win: any, invite: Invitation, active
         }),
       });
       if (!res.ok) {
+        if (res.status === 426) {
+          submitted = false;
+          await res.body?.cancel().catch(()=>{});
+          const e = new GateError('update_required',300000);
+          const minimum = res.headers.get('X-PaperBridge-Minimum');
+          if (stableVersion(minimum)) e.minimum = minimum;
+          throw e;
+        }
         if ([400, 401, 403, 409].includes(res.status)) submitted = false;
         throw new GateError('invite_rejected');
       }

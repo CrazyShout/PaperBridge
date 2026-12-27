@@ -128,6 +128,7 @@ export function usageReader(db, group) {
   const at = db.prepare('SELECT count(*) n FROM publications WHERE group_id=? AND seq<=?');
   const get = db.prepare('SELECT * FROM device_usage WHERE device_id=?');
   const coverage = db.prepare('SELECT present,total,reported,received FROM device_coverage WHERE device_id=?');
+  const version = db.prepare('SELECT version FROM device_versions WHERE device_id=?');
   const counts = new Map();
   const now = Date.now();
   function read(id) {
@@ -142,5 +143,5 @@ export function usageReader(db, group) {
       lastAt: r.last_at, direction: r.direction, result: r.result,
     };
   }
-  return { total, now, read };
+  return { total, now, read, version: id => version.get(id)?.version || null };
 }

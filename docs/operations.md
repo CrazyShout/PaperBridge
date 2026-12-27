@@ -2,6 +2,20 @@
 
 This runbook assumes a trusted operator and the private directory from [service setup](../service/README.md). All paths passed to the CLI must be absolute. The host must have one current OpenList credential owner and one writer for each namespace. Use a dedicated test group until the release has passed a fresh authenticated exercise.
 
+## Upgrade an approval service to 0.19
+
+Stop the writer, take a verified backup, then update the service in place. Keep the original namespace, device grants and group settings. At first start, the service adds two small tables for per-group rules and each device’s last version. No rule is active by default. Check an approved 0.19.0 owner session and verify an older device can still connect. In the owner panel, confirm that the minimum is unrestricted. Check that the public application proxy passes the version header before setting a requirement.
+
+Move 0.18.0 and older devices to 0.19.0 or later first. They cannot display the new prompt and will see a generic error if blocked. Test a rule only in a separate group. For normal rollback, select the affected version and restore 可选. Ensure that any remaining minimum is intentional.
+
+If the owner cannot connect, stop the service and make a protected backup. As the service account, run the following using the real configuration path.
+
+```sh
+node service/cli.mjs reset-client-policy /absolute/private/config.json
+```
+
+Restart the writer. Verify an empty version list and the original upload settings. This command clears all version rules for the configured group and invalidates stale editors. Existing users, approvals, files and publication settings remain in place. An older service will ignore version rules. Clear them before a planned downgrade if they should remain disabled when returning to 0.19.
+
 ## Upgrade an approval service to 0.18
 
 Back up the existing release, private configuration and database with the writer stopped. Keep the same namespace, membership and upload policy. Start the service before updating desktop clients. Confirm the session advertises `activityFeed: 1` on an approved device. The first start creates an insert trigger for publication timestamps and one small device coverage table. Older entries keep their original author and an unknown timestamp. The new tables can remain during a rollback. Keep the current database if writes or credential renewals have occurred since the backup.

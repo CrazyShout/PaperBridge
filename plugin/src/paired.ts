@@ -1,3 +1,4 @@
+import { versionHeader } from './client-version.ts';
 import { GateError } from '../../shared/model.ts';
 import type { Config, Host } from './host.ts';
 
@@ -123,7 +124,7 @@ export class PairLink {
       if (expired()) { reset(); return; }
       const response = await fetch(endpoint + 'v1/paired', {
         credentials:'omit', redirect:'error', cache:'no-store', signal:ctrl.signal,
-        headers:{ Authorization: 'Bearer ' + this.c.sessionToken, 'X-PaperBridge-Pair':id },
+        headers:{ ...versionHeader(this.h.pluginVersion), Authorization: 'Bearer ' + this.c.sessionToken, 'X-PaperBridge-Pair':id },
       });
       // A capacity refusal isn't a failed SSH handshake. Back off briefly,
       // and let the ordinary response update the server grant.

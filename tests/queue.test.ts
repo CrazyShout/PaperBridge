@@ -65,3 +65,15 @@ test('invalid PDF, full disk or missing cloud objects wait for human repair inst
   assert.equal(due(t, '7', 'profile', 120999), false);
   assert.ok(due(t, '7', 'profile', 121000));
 });
+
+test('required updates pause instead of cancelling immutable uploads even if automatic retries are off',()=>{
+  const t=task();
+  t.auto={generation:'pending',observedAt:1,retry:false};
+  t.pack='one,two';
+  failed(t,'update_required',50,300000);
+  assert.equal(t.state,'retry_wait');
+  assert.equal(t.nextAttemptAt,300050);
+  assert.equal(t.operationId,'operation');
+  assert.equal(t.pack,'one,two');
+  assert.equal(t.snapshot,'retained.pdf');
+});

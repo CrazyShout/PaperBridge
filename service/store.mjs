@@ -1,3 +1,4 @@
+import { clientSchema } from './client-policy.mjs';
 import { usageSchema } from './usage.mjs';
 import { policySchema } from './policy.mjs';
 import { membershipSchema } from './membership.mjs';
@@ -120,6 +121,7 @@ export class Store {
       membershipSchema(db);
       policySchema(db);
       usageSchema(db);
+      clientSchema(db);
       return new Store(db, key, lock, lockPath);
     } catch (e) {
       key?.fill(0);

@@ -149,6 +149,8 @@ export async function restoreState(config, source, destination) {
       db.exec('UPDATE invitations SET revoked=1');
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='group_policy'").get())
       db.exec('DELETE FROM group_policy');
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='client_policy'").get())
+      db.exec('DELETE FROM client_policy');
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='applications'").get())
       db.exec('DELETE FROM applications');
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sponsor_leases'").get())

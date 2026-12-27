@@ -6,6 +6,7 @@ import path from 'node:path';
 import { isIPv4 } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { sha, fail, checkMemberUser, checkPrivateDir, privateFileStat } from './common.mjs';
+import { requireVersion } from './client-policy.mjs';
 import { validUntil, enrolled } from './sponsor.mjs';
 import { ZoteroAuthority } from './zotero.mjs';
 
@@ -37,7 +38,7 @@ export function deviceSession(store, hash) {
     key: store.unseal(r.sealed),
   };
 }
-export async function redeem(store, config, authority, data) {
+export async function redeem(store, config, authority, data, version) {
   if (
     !data ||
     typeof data.code !== 'string' ||
@@ -62,6 +63,7 @@ export async function redeem(store, config, authority, data) {
       row.bootstrap === data.device
     )
       throw fail(403, 'invite_unavailable');
+    if (row.group_id === config.membership?.groupId) requireVersion(store.db,config,version);
     return row;
   };
   const r = live();

@@ -1,5 +1,13 @@
 # Install in an existing Zotero library
 
+### Group upgrade prompts in 0.19.0
+
+Update the service first. All releases start optional. Only the group owner can set a reminder or a mandatory version in Tools → PaperBridge → 成员管理… → 版本要求. The owner should first install the published version and verify that devices can reach GitHub. A mandatory version can take effect now or in 24 hours, 3 days or 7 days. Later optional patches leave the prior minimum in place.
+
+Devices on 0.18.0 or earlier need one ordinary plugin update to gain the prompt. Before enforcement, ask those members to install a compatible XPI over the current plugin. Existing approvals remain valid. If enforcement is already active, these devices may show only a generic transfer error.
+
+When prompted, select 立即升级. Zotero checks and installs the required package. You can return to Zotero to work with local files. Group cloud operations resume after the updated plugin connects or the requirement is lifted. A failed download can be retried or replaced with a verified manual installation. Your normal Zotero update preference still applies.
+
 ### Activity in 0.18.0
 
 Install the service update first. Existing devices retain their binding. With an approved session, open Tools → PaperBridge → 群组上传记录… for the uploader, first publication time, attachment and a shortcut to the local record. An older upload may have no recorded time. Members cannot see download histories.
@@ -35,7 +43,7 @@ With the 0.16 service, authorized managers can see recent device activity, index
 Use a [supported desktop build](supported-builds.md) on macOS or Windows 11 x64. Windows requires the OpenSSH Client optional feature. Install the same verified XPI on either platform. For [device approvals](membership.zh-CN.md), ask the [operator](operations.md) for the shared server profile. Legacy deployments can use private invitations.
 
 1. Join the group. Sign in to the usual Zotero profile and sync data until the group appears. Wait for the current sync to finish.
-2. Open Tools → Plugins → gear → Install Plugin From File… and choose the unextracted [PaperBridge 0.18.0 XPI](https://github.com/CrazyShout/PaperBridge/releases/download/v0.18.0/PaperBridge-0.18.0.xpi). Both platforms use the same XPI.
+2. Open Tools → Plugins → gear → Install Plugin From File… and choose the unextracted [PaperBridge 0.19.0 XPI](https://github.com/CrazyShout/PaperBridge/releases/download/v0.19.0/PaperBridge-0.19.0.xpi). Both platforms use the same XPI.
 3. Choose Tools → PaperBridge → 导入服务器设置或邀请… and verify the group, sender and destination. With a shared profile, enter your name, contact email and requested role. Send your numeric Zotero ID and ten-character device code to the administrator through a known private channel. Check 申请进度 or let the plugin poll while open. Each device needs approval. A legacy single-device invitation instead activates on confirmation and should be discarded after use.
 4. Use 检查服务连接 to check service access. Start Zotero normally next time. Keep your existing global sync preferences. The plugin intercepts native file transfer for the invited group while active. Other groups and the personal library retain their previous behavior.
 5. Open the PaperBridge status to check the current group policy. After approval, add an authorized stored file to the group from this desktop. Zotero syncs metadata first. In automatic mode, eligible new attachments then upload without a menu action. Double-click a paper’s attachment on the other device to fetch it. For an older attachment or manual mode, sync the record, then select the attachment or a note with embedded images and choose 发布所选附件…. Add a new attachment for a revision.

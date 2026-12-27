@@ -162,6 +162,7 @@ export async function publishPack(req, pack, env) {
   const { config, store, authority, backend, spool, cache, session, token } = env;
   const { groupId, parts, generation, sizeBytes } = pack;
   function check() {
+    env.compatible();
     const live = store.session(token);
     if (live.owner !== session.owner || live.key !== session.key || live.userId !== session.userId ||
         live.issuer !== session.issuer || !live.groups.includes(groupId) || !live.write)
@@ -188,6 +189,7 @@ export async function publishPack(req, pack, env) {
   }
   await authorize();
   return stage(req, spool, pack, async (name, digest) => {
+    check();
     const first = parts[0];
     const previous = store.operation(first.op);
     const reference = (p, tag, anchor) =>

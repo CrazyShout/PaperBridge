@@ -6,6 +6,7 @@ import {
   type Identity,
   type Manifest,
 } from '../../shared/model.ts';
+import { parseClientPolicy, stableVersion, updateNotice, versionHeader, type UpdateNotice } from './client-version.ts';
 import { parsePolicy, type UploadPolicy } from './policy.ts';
 import type { Config, Host } from './host.ts';
 import { PairLink, receivePair, type ExtraLink } from './paired.ts';
@@ -37,6 +38,7 @@ export type SessionInfo = {
   groups: { groupId: string; write: boolean }[];
 };
 const serviceErrors = new Set([
+  'invalid_client_policy', 'client_policy_changed', 'client_policy_limit',
   'invalid_pack', 'pack_split',
   'verification_mismatch', 'verification_locked', 'already_reviewed', 'application_limit', 'membership_disabled',
   'pdf_over_limit', 'policy_changed', 'policy_size', 'invalid_policy',
@@ -64,6 +66,27 @@ export class Transport {
   private closed = false;
   private connection?: Promise<void>;
   private verifiedUntil = 0;
+  private policyGeneration = 0;
+  private retryVersionAt = 0;
+  onUpdateNotice?: (notice: UpdateNotice | undefined) => void;
+  update?: UpdateNotice;
+  get requiresUpdate() { return this.update?.kind === 'required'; }
+  get versionRetryMs() { return Math.max(0,this.retryVersionAt - Date.now()); }
+  private recordUpdate(notice?: UpdateNotice) {
+    if (this.closed) return;
+    if (notice && this.update?.kind===notice.kind && this.update.minimum===notice.minimum &&
+        this.update.deadline===notice.deadline) notice=this.update;
+    this.update = notice;
+    if (this.requiresUpdate) {
+      this.verifiedUntil = 0;
+      this.session = undefined;
+      this.policyGeneration++;
+      this.retryVersionAt = Date.now() + 300000;
+      this.pair?.abort();
+      this.third?.abort();
+    } else this.retryVersionAt = 0;
+    this.onUpdateNotice?.(notice);
+  }
   onMembership?: (m: Membership | undefined, canWrite: boolean) => void;
   session?: SessionInfo;
   lastServerTiming?: string;
@@ -118,6 +141,8 @@ export class Transport {
   ): Promise<T> {
     if (this.closed) throw new GateError('plugin_stopped');
     const generation = this.abortGeneration;
+    const handshake = url.endsWith('/v1/session');
+    if (this.requiresUpdate && !handshake) throw new GateError('update_required',this.versionRetryMs);
     if (
       this.config.relay &&
       String(this.h.Zotero.Users.getCurrentUserID() || '') !== this.config.expectedUserId
@@ -130,6 +155,7 @@ export class Transport {
       if (String(this.h.Zotero.Users.getCurrentUserID() || '') !== this.config.expectedUserId)
         throw new GateError('account_changed');
     }
+    if (this.requiresUpdate && !handshake) throw new GateError('update_required',this.versionRetryMs);
     beforeSend?.();
     const AC = this.h.Zotero.getMainWindow().AbortController;
     const abort = new AC();
@@ -147,7 +173,7 @@ export class Transport {
           credentials: 'omit',
           redirect: 'error',
           cache: 'no-store',
-          headers: { ...options.headers, Authorization: `Bearer ${this.config.sessionToken}` },
+          headers: { ...options.headers, ...versionHeader(this.h.pluginVersion), Authorization: `Bearer ${this.config.sessionToken}` },
           signal: abort.signal,
         });
       } catch {
@@ -155,8 +181,18 @@ export class Transport {
       }
       if (!response.ok) {
         this.verifiedUntil = 0;
+        if (response.status === 426) {
+          const raw = response.headers.get('X-PaperBridge-Minimum');
+          await response.body?.cancel().catch(() => {});
+          if (!this.closed && generation === this.abortGeneration)
+            this.recordUpdate({kind:'required', minimum:stableVersion(raw) ? raw : ''});
+          const e = new GateError('update_required',300000);
+          if (stableVersion(raw)) e.minimum = raw;
+          throw e;
+        }
         if (response.status === 401 || response.status === 403) {
           this.session = undefined;
+          this.recordUpdate();
           this.onMembership?.(undefined, false);
         }
         const retry = Number(response.headers.get('Retry-After')) * 1000;
@@ -208,8 +244,11 @@ export class Transport {
   async validateConnection(force = false): Promise<void> {
     if (this.closed) throw new GateError('plugin_stopped');
     if (!this.config.expectedUserId) throw new GateError('account_changed');
+    if (!force && this.requiresUpdate && this.versionRetryMs)
+      throw new GateError('update_required',this.versionRetryMs);
     if (!force && Date.now() < this.verifiedUntil) return;
     if (!this.connection) {
+      const epoch = this.policyGeneration;
       this.connection = this.request(
         this.config.endpoint!.replace(/\/$/, '') + '/v1/session',
         {},
@@ -254,6 +293,13 @@ export class Transport {
           )
             throw new GateError('invalid_metadata');
           if (member?.policy !== undefined) member.policy=parsePolicy(member.policy,s.maxBytes ?? this.config.maxBytes);
+          if (epoch !== this.policyGeneration) throw new GateError('update_required',this.versionRetryMs);
+          const policy = member && s.clientPolicy !== undefined ? parseClientPolicy(s.clientPolicy) : undefined;
+          const notice = policy && updateNotice(policy,this.h.pluginVersion);
+          if (notice?.kind === 'required') {
+            this.recordUpdate(notice);
+            throw Object.assign(new GateError('update_required',300000),{minimum:notice.minimum});
+          }
           this.session = {
             ...(member ? { membership: member } : {}),
             ...(member && s.deviceStats === 1 ? { deviceStats: true } : {}),
@@ -273,13 +319,15 @@ export class Transport {
             maxBytes: s.maxBytes,
             groups: s.groups.map((g: any) => ({ groupId: g.groupId, write: g.write })),
           };
+          this.recordUpdate(notice);
           if (
             this.config.daily &&
             !this.closed &&
             String(this.h.Zotero.Users.getCurrentUserID() || '') === this.config.expectedUserId
           )
             this.onMembership?.(this.session.membership, this.session.groups[0].write);
-          this.verifiedUntil = Math.min(Date.now() + 60000, s.expiresAt ?? Infinity);
+          const until = notice?.deadline && policy ? Date.now() + (notice.deadline-policy.now) : Infinity;
+          this.verifiedUntil = Math.min(Date.now() + 60000, s.expiresAt ?? Infinity, until);
         },
       ).finally(() => {
         this.connection = undefined;

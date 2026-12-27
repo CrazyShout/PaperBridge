@@ -1,5 +1,9 @@
 import { automatic, type Task } from './queue.ts';
 const messages: Record<string, string> = {
+  update_required:'本组需要新版 PaperBridge。请在「工具 → 插件」中更新，已连接设备无需重新申请。',
+  invalid_client_policy:'无法核对版本要求。请刷新后重试，最低版本不能高于主管理员当前版本。',
+  client_policy_limit:'已达到 64 条更新规则上限，请先将不再使用的旧规则改为可选。',
+  client_policy_changed:'版本要求已被修改。请刷新后重新核对。',
   policy_changed:'群组策略已更新，旧的自动任务已停止。核对文件后可手动发布。',
   invalid_policy:'未能核验群组同步策略，自动上传已暂停。请检查服务版本。',
   policy_size:'文件超过群组上传上限，已停止上传。请联系作者 Yunjiang XU 说明文件大小和用途。',
