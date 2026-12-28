@@ -2,6 +2,10 @@
 
 Versions 0.12 through 0.19 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
 
+## Device summaries in 0.19.1
+
+On both desktop builds, check the authorized list with current, lagging and missing reports. Confirm that exact publication counts appear only in the correct device’s details. Exercise a reorder on refresh, multiple devices for the same user, missing version reports, early invitations, the owner’s protected device and long text at narrow widths. Verify that expanding a row makes no management request. Test revoke confirmation on a synthetic device only.
+
 ## Version requirements
 
 Use an isolated membership group. Verify that an old approved device can connect with no rules and with a reminder. Require the current owner build and check that an older client receives HTTP 426, while a current client still verifies its downloads. Remove the rule and check the original older device again. Confirm the upload policy and device grants remain unchanged.

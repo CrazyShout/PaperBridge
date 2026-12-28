@@ -1,8 +1,8 @@
-# PaperBridge 0.19.0 · 日常 Zotero 使用指南
+# PaperBridge 0.19.1 · 日常 Zotero 使用指南
 
 使用日常 Zotero 登录自己的账号，加入管理员指定的群组。插件使用当前文库的原条目、附件和批注，无需另开窗口或创建文库。
 
-[下载 PaperBridge-0.19.0.xpi](https://github.com/CrazyShout/PaperBridge/releases/download/v0.19.0/PaperBridge-0.19.0.xpi) · [GitHub 稳定版与 SHA256SUMS.txt](https://github.com/CrazyShout/PaperBridge/releases/latest)
+[下载 PaperBridge-0.19.1.xpi](https://github.com/CrazyShout/PaperBridge/releases/download/v0.19.1/PaperBridge-0.19.1.xpi) · [GitHub 稳定版与 SHA256SUMS.txt](https://github.com/CrazyShout/PaperBridge/releases/latest)
 
 本版适用于已验证的 Zotero 10.0.11（macOS 和 Windows 11 x64）。Mac 在「Zotero → 设置 → 同步」登录，Windows 在「编辑 → 设置 → 同步」登录。请保留原有文件同步设置。
 
@@ -19,7 +19,7 @@
 
 ## 看谁上传了附件
 
-升级到 0.19.0 后，在 Zotero 主窗口打开「工具 → PaperBridge → 群组上传记录…」。每行显示首次发布该附件的账号、时间、标题、类型和大小。点「定位」选中本机的对应条目，点「下一页」查看更早记录。旧附件可能显示「时间未记录」。
+在 Zotero 主窗口打开「工具 → PaperBridge → 群组上传记录…」。每行显示首次发布该附件的账号、时间、标题、类型和大小。点「定位」选中本机的对应条目，点「下一页」查看更早记录。旧附件可能显示「时间未记录」。
 
 没有看到菜单时，先点「检查服务连接」。这项功能要求服务端也已升级、设备已获准加入且当前账号仍有权限。只有标题未同步时，先做一次 Zotero 同步，再在记录页刷新。
 
@@ -27,7 +27,7 @@
 
 点「工具 → PaperBridge → 成员管理… → 已授权」。圆环表示该设备已有 PDF 的文献数与已索引且能在本机找到的 PDF 文献总数。同一篇有多份 PDF 只算一次。「其中插件下载」只计升级后经本插件下载、目前仍在设备上的文献。旧设备显示「待上报」，请让成员先升级并保持联网。每台设备独立报告，不要相加。
 
-升级服务后，管理员可在「成员管理… → 已授权」点「刷新」，查看近 5 分钟是否有活动、最近连接、索引确认进度、传输总量及最近结果。只保留设备汇总，不记录阅读明细。索引进度和下载是两个独立指标。详见[统计口径与隐私](membership.zh-CN.md)。
+管理员在「成员管理… → 已授权」查看每台设备的最近连接、插件版本、目录同步和传输汇总。点右上角「刷新」读取最新上报结果。点对应设备的「详情」查看目录确认数、检查时间、最近传输和设备编号。「已是最新」只表示目录已经跟上服务端，PDF 仍按需下载。只保留设备汇总，不记录阅读明细。详见[统计口径与隐私](membership.zh-CN.md)。
 
 ## 首次安装
 

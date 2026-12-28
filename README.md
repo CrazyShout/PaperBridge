@@ -14,7 +14,7 @@
 
 已授权设备升级后保留原绑定。通用版可识别简介带 `[PaperBridge]` 的已加入群组，仍需管理员提供的设置。也可直接从「工具 → PaperBridge → 导入服务器设置或邀请…」选择 `.paperbridge` 文件。一次连接一个群组，其余群组和个人文库沿用原设置。
 
-[下载 0.19.0 通用版](https://github.com/CrazyShout/PaperBridge/releases/download/v0.19.0/PaperBridge-0.19.0.xpi) · [公开稳定版](https://github.com/CrazyShout/PaperBridge/releases/latest) · [适用版本](docs/supported-builds.md) · [组员与管理员指南](docs/membership.zh-CN.md)
+[下载 0.19.1 通用版](https://github.com/CrazyShout/PaperBridge/releases/download/v0.19.1/PaperBridge-0.19.1.xpi) · [公开稳定版](https://github.com/CrazyShout/PaperBridge/releases/latest) · [适用版本](docs/supported-builds.md) · [组员与管理员指南](docs/membership.zh-CN.md)
 
 从 0.16.1 起，主管理员可以直接导出组内 XPI。仅在群组内分享，它包含服务器地址。公开安装包不含具体群组设置。
 
@@ -30,7 +30,7 @@
 
 升级插件和群组服务后，打开「工具 → PaperBridge → 群组上传记录…」，查看原始发布账号、时间和附件。点击「定位」可选中本机条目。早期记录缺少可靠时间时会明确标注。
 
-管理员在「成员管理… → 已授权」查看各设备的文献圆环。每篇论文只计一次，另列升级后由插件下载并保留的篇数。设备只上报汇总，不上报阅读清单。参见[统计说明](docs/membership.zh-CN.md)。
+管理员在「成员管理… → 已授权」查看每台设备的目录同步、本地文献和传输汇总。「已是最新」指设备已确认全部目录记录。点「详情」可看具体条数和最近检查时间。「本地文献」圆环显示设备上已有 PDF 的文献数，按篇去重，另列通过插件下载后仍保留的篇数。设备只上报汇总，不上报阅读清单。参见[统计说明](docs/membership.zh-CN.md)。
 
 ## How it works
 

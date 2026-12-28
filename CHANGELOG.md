@@ -1,5 +1,12 @@
 # PaperBridge changes
 
+## 0.19.1 · Clearer device summaries
+
+- Show directory status separately from local PDF coverage and completed transfers. Keep the exact publication count and check time inside device details.
+- Show recent activity, version and transfer failures at a glance. Preserve each device’s expanded state across refreshes and show the reported version of legacy invitation devices.
+- Move revocation inside device details, with the same confirmation and role checks. Keep the control hidden for the owner's own device.
+- This optional desktop patch works with the 0.19.0 service. Existing approvals, group rules and automatic update preferences stay in place.
+
 ## 0.19.0 · Per-release upgrade requirements
 
 - Give the primary administrator a version selector, an impact estimate and an individual optional, reminder or required setting for each release. New releases are optional by default.

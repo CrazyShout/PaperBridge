@@ -92,6 +92,9 @@ async function startup() {
     try { await test(); }
     catch(e) { report.error = /^[a-z-]+$/.test(e.message) ? e.message : e.name; report.line = e.lineNumber; }
     await save();
+    // A Windows test profile can still be completing the fixture import
+    // and add-on registration when the last observer callback returns.
+    if (Services.appinfo.OS === 'WINNT') await pause(4000);
     if (!Zotero.Users.getCurrentUserID()) Services.startup.quit(Components.interfaces.nsIAppStartup.eAttemptQuit);
   },1200);
 }

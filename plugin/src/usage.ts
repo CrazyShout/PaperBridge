@@ -21,6 +21,20 @@ export function bytes(n: number) {
   return Number(n.toFixed(1)) + ' ' + units[unit];
 }
 
+// The server counts acknowledged publication records, including filtered entries.
+// The count says nothing about locally available papers or current network activity.
+function directoryView(indexed: number | null, total: number, checked: number | null, now: number) {
+  if (indexed === null || checked === null)
+    return { label: '待同步', progress: '尚未确认', checked: '尚未检查', current: false };
+  const current = indexed === total;
+  return {
+    label: !total ? '暂无记录' : current ? '已是最新' : '待更新',
+    progress: indexed + ' / ' + total + ' 条',
+    checked: date(checked, now),
+    current: current && total > 0,
+  };
+}
+
 export function usageView(stats: any, u: any) {
   if (stats?.version !== 1 || !count(stats.total) || !time(stats.now)) return;
   if (u === null) return { empty: true as const };
@@ -50,12 +64,9 @@ export function usageView(stats: any, u: any) {
         percent:c.total ? Math.floor(100*c.present/c.total) : null } : null;
   return {
     empty: false as const, online, result, failed, coverage,
-    cells: [
-      ['最近连接', online ? '在线' : '离线', stamp(u.seen)],
-      ['索引进度', u.indexed === null ? '待同步' : u.indexed + ' / ' + stats.total,
-        u.checked ? stamp(u.checked) : '尚未检查'],
-      ['累计上传', u.uploads + ' 份', bytes(u.upBytes)],
-      ['累计下载', u.downloads + ' 份', bytes(u.downBytes)],
-    ],
+    seen: stamp(u.seen),
+    directory: directoryView(u.indexed, stats.total, u.checked, stats.now),
+    uploaded: { count: u.uploads + ' 份', size: bytes(u.upBytes) },
+    downloaded: { count: u.downloads + ' 份', size: bytes(u.downBytes) },
   };
 }

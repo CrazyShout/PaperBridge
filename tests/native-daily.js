@@ -251,7 +251,7 @@ async function startup({ rootURI, version:installedVersion }) {
       const pending = {
         name: 'Test member',
         email: 'member@example.org',
-        id: cfg.profileId,
+        id: '11111111-a111-4000-8111-111111111111',
         userId: '900003',
         status: 'pending',
         requested: 'admin',
@@ -272,8 +272,10 @@ async function startup({ rootURI, version:installedVersion }) {
       c.transport.validateConnection = async () => {};
       let versions={revision:'initial',now:Date.now(),rules:[]};
       const savedVersions=[];
+      let testList, listCalls=0;
       c.transport.manage = async (data) => {
-        if (data.action === 'list')
+        if (data.action === 'list') {
+          listCalls++;
           return { role: membership.role, groupId: membership.groupId, policy: membership.policy,clientPolicies:versions,
             stats: {version:1,now:Date.now(),total:24},
             items: items.map(i=>i.status==='pending' ? i : {...i,clientVersion:'0.19.0',usage:{
@@ -281,7 +283,9 @@ async function startup({ rootURI, version:installedVersion }) {
               downBytes:2097152,lastAt:Date.now(),direction:'down',result:'cloud',
               coverage:{present:3,total:4,received:2,reported:Date.now()-1000},
             }}),
+            ...testList,
           };
+        }
         if (data.action === 'clients') {
           if(data.revision!==versions.revision)throw Error('revision');
           savedVersions.push(data);
@@ -393,22 +397,83 @@ async function startup({ rootURI, version:installedVersion }) {
         'approval-downgrade-confirmed',
       );
       button('已授权').click();
-      await waitUntil(() => button('撤销权限'));
-      check(find('panel').textContent.includes('只读成员') && !button('通过'), 'approved-device-row');
-      const metrics = find('panel').querySelector('.pb-metrics');
+      await waitUntil(() => button('详情'));
+      const panelText=()=>find('panel')?.textContent || '';
+      const cards=()=>Array.from(find('panel').querySelectorAll('.pb-device'));
+      const summary=()=>cards()[0].querySelector('.pb-metrics');
+      check(panelText().includes('只读成员') && !button('通过') && !button('撤销权限'),'approved-device-row');
+      const metrics = summary();
       check(metrics?.querySelectorAll('.pb-metric').length===4 &&
-        ['在线','12 / 24','3 份','2 份','1 KiB','2 MiB','下载失败','网盘暂不可用']
-          .every(label=>metrics.textContent.includes(label)),'private-device-summary');
+        ['本地文献','目录同步','待更新','3 份','2 份','1 KiB','2 MiB'].every(label=>metrics.textContent.includes(label)) &&
+        ['在线','最近连接','下载失败','网盘暂不可用'].every(label=>panelText().includes(label)),
+        'private-device-summary');
       const ring = find('panel').querySelector('.pb-ring');
       check(ring?.textContent === '75%' && ring.getAttribute('aria-valuenow') === '3' &&
-        ring.getAttribute('aria-valuemax') === '4' && find('panel').textContent.includes('其中插件下载 2 篇'),
+        ring.getAttribute('aria-valuemax') === '4' && panelText().includes('其中插件下载 2 篇'),
         'distinct-local-papers');
-      check(find('panel').textContent.includes('PaperBridge 0.19.0'),'member-version');
+      check(panelText().includes('PaperBridge 0.19.0') && !find('panel').querySelector('.pb-version-low'),'member-version');
+      const toggle=button('详情');
+      const detail=doc.getElementById(toggle.getAttribute('aria-controls'));
+      check(detail?.hidden && !detail.childNodes.length && toggle.getAttribute('aria-expanded')==='false' &&
+        !panelText().includes('索引进度') && !panelText().includes('12 / 24'),'directory-number-collapsed');
       await inspectLayout('approved');
+      const baseCalls=listCalls;
+      toggle.click();
+      check(toggle.textContent==='收起' && toggle.getAttribute('aria-expanded')==='true' && !detail.hidden &&
+        ['目录确认','12 / 24 条','最近检查','文献上报','设备编号','申请时间','撤销权限'].every(s=>detail.textContent.includes(s)),
+        'directory-expanded');
+      await inspectLayout('directory-open');
+      toggle.click();
+      check(detail.hidden && !button('撤销权限') && !panelText().includes('12 / 24') && listCalls===baseCalls,
+        'directory-toggle-local');
+      const savedItems=items;
+      check(pending.id !== membership.deviceId,'distinct-application-and-owner');
+      const newDevice=(id,fields={})=>({...savedItems[0],id:id+'2222222-1111-4111-8111-222222222222',...fields});
+      const now=Date.now();
+      const done={seen:now-480000,checked:now-480000,indexed:855,uploads:0,upBytes:0,downloads:0,downBytes:0,
+        direction:null,result:null,lastAt:null};
+      testList={stats:{version:1,now,total:855},ownerVersion:installedVersion,ownerUsage:done,
+        legacy:[{id:newDevice('6').id,role:'reader',userId:'900006',clientVersion:'0.19.0',usage:done}],
+        items:[newDevice('1',{name:'Synthetic device',usage:done,clientVersion:null}),
+          newDevice('2',{usage:{...done,indexed:null,checked:null},clientVersion:'0.19.0'}),
+          newDevice('3',{userId:'900004',usage:null,clientVersion:null}),
+          newDevice('4',{userId:'900005',usage:{...done,indexed:856},clientVersion:'not-a-version'})]};
+      button('刷新').click();
+      await waitUntil(()=>cards().length===6);
+      const [synced,waiting,empty,bad,legacy,owner]=cards();
+      check(synced.textContent.includes('已是最新') && synced.textContent.includes('离线') &&
+        synced.textContent.includes('版本未上报') && synced.textContent.includes('待上报') &&
+        !synced.querySelector('.pb-ring') && !panelText().includes('855 / 855') &&
+        !synced.textContent.includes('需升级'),'directory-current-independent');
+      check(synced.querySelector('.pb-summary').textContent.includes('12222222') &&
+        waiting.querySelector('.pb-summary').textContent.includes('22222222'),'same-user-devices');
+      check(waiting.textContent.includes('待同步') && !waiting.textContent.includes('已是最新') &&
+        empty.textContent.includes('尚未收到设备活动') && bad.textContent.includes('设备统计暂不可用') &&
+        !bad.textContent.includes('not-a-version'),'directory-missing-data');
+      check(legacy.textContent.includes('PaperBridge 0.19.0') && owner.textContent.includes('PaperBridge '+installedVersion),
+        'version-legacy-and-owner');
+      const open=card=>card.querySelector('.pb-disclosure').click();
+      open(synced);open(waiting);open(legacy);open(owner);
+      check(synced.textContent.includes('855 / 855 条') && waiting.textContent.includes('尚未确认') &&
+        !waiting.textContent.includes('855 / 855') && !legacy.textContent.includes('撤销权限') &&
+        !owner.textContent.includes('撤销权限') && !empty.querySelector('.pb-device-details').childNodes.length,
+        'independent-details-and-roles');
+      await inspectLayout('directory-multiple');
+      testList={...testList,stats:{...testList.stats,total:856},items:[...testList.items].reverse()};
+      button('刷新').click();
+      await waitUntil(()=>cards().length===6 && cards()[3].textContent.includes('855 / 856 条'));
+      check(cards()[3].textContent.includes('待更新') && !cards()[0].querySelector('.pb-device-details').childNodes.length,
+        'directory-refresh-by-device');
+      testList=undefined;
+      button('刷新').click();
+      await waitUntil(()=>cards().length===1);
+      check(!button('撤销权限') && !panelText().includes('855 / 856') && prompts.length===1 && decisions.length===1,
+        'details-no-write');
+      button('详情').click();
       button('撤销权限').click();
       await waitUntil(() => find('panel')?.textContent.includes('暂无已批准'));
       check(
-        decisions[1]?.action === 'revoke' && decisions[1].id === cfg.profileId && prompts.length === 2,
+        decisions[1]?.action === 'revoke' && decisions[1].id === pending.id && prompts.length === 2,
         'revoke-confirmed',
       );
       items = [pending];

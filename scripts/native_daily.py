@@ -50,8 +50,11 @@ def run(executable, root):
     print(json.dumps(report))
     expected = {"forced-dialog", "alignment-release", "dismissal-cannot-resume",
                 "owner-rejects-corrupt-xpi", "owner-schedules-version", "owner-rollback-without-github",
+                "directory-number-collapsed", "directory-expanded", "directory-toggle-local",
+                "directory-current-independent", "alignment-directory-multiple",
+                "directory-refresh-by-device", "independent-details-and-roles", "details-no-write",
                 "release-requirement", "optional-no-forced-dialog", "earlier-wrapper-restored"}
-    if (report.get("result") != "pass" or len(report.get("checks", [])) < 106 or
+    if (report.get("result") != "pass" or len(report.get("checks", [])) < 119 or
             not expected.issubset(report["checks"])):
         raise RuntimeError("Incomplete native checks")
 
