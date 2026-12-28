@@ -6,6 +6,7 @@ import {
   type Identity,
   type Manifest,
 } from '../../shared/model.ts';
+import { updateHeader } from './update-health.ts';
 import { parseClientPolicy, stableVersion, updateNotice, versionHeader, type UpdateNotice } from './client-version.ts';
 import { parsePolicy, type UploadPolicy } from './policy.ts';
 import type { Config, Host } from './host.ts';
@@ -38,6 +39,7 @@ export type SessionInfo = {
   groups: { groupId: string; write: boolean }[];
 };
 const serviceErrors = new Set([
+  'invalid_reminder', 'reminder_unavailable', 'reminder_cooldown',
   'invalid_client_policy', 'client_policy_changed', 'client_policy_limit',
   'invalid_pack', 'pack_split',
   'verification_mismatch', 'verification_locked', 'already_reviewed', 'application_limit', 'membership_disabled',
@@ -173,7 +175,8 @@ export class Transport {
           credentials: 'omit',
           redirect: 'error',
           cache: 'no-store',
-          headers: { ...options.headers, ...versionHeader(this.h.pluginVersion), Authorization: `Bearer ${this.config.sessionToken}` },
+          headers: { ...options.headers, ...versionHeader(this.h.pluginVersion),
+            ...(handshake && this.config.daily ? updateHeader(this.h) : {}), Authorization: `Bearer ${this.config.sessionToken}` },
           signal: abort.signal,
         });
       } catch {

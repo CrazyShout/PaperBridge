@@ -1,5 +1,12 @@
 # PaperBridge changes
 
+## 0.19.2 · Startup update checks and device reminders
+
+- Check the public stable feed once per local day after startup. Use Zotero’s update preferences and installer, with compatibility and package verification.
+- Show the latest reported automatic update setting, check time and a short result or failure reason in authorized device details.
+- Let administrators remind one eligible older device without setting a minimum version. Provide a copyable message for clients that cannot receive an in-app notice.
+- This release is optional. Existing bindings and group policy remain in place. Upgrade the service for device reports and reminders.
+
 ## 0.19.1 · Clearer device summaries
 
 - Show directory status separately from local PDF coverage and completed transfers. Keep the exact publication count and check time inside device details.

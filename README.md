@@ -14,11 +14,13 @@
 
 已授权设备升级后保留原绑定。通用版可识别简介带 `[PaperBridge]` 的已加入群组，仍需管理员提供的设置。也可直接从「工具 → PaperBridge → 导入服务器设置或邀请…」选择 `.paperbridge` 文件。一次连接一个群组，其余群组和个人文库沿用原设置。
 
-[下载 0.19.1 通用版](https://github.com/CrazyShout/PaperBridge/releases/download/v0.19.1/PaperBridge-0.19.1.xpi) · [公开稳定版](https://github.com/CrazyShout/PaperBridge/releases/latest) · [适用版本](docs/supported-builds.md) · [组员与管理员指南](docs/membership.zh-CN.md)
+[下载 0.19.2 通用版](https://github.com/CrazyShout/PaperBridge/releases/download/v0.19.2/PaperBridge-0.19.2.xpi) · [公开稳定版](https://github.com/CrazyShout/PaperBridge/releases/latest) · [适用版本](docs/supported-builds.md) · [组员与管理员指南](docs/membership.zh-CN.md)
 
 从 0.16.1 起，主管理员可以直接导出组内 XPI。仅在群组内分享，它包含服务器地址。公开安装包不含具体群组设置。
 
-**自动更新**　从 0.12.1 起，Zotero 使用 GitHub 最新稳定版的更新清单，按你的插件更新偏好安装兼容版本。「工具 → PaperBridge → 更多操作 → 检查更新与兼容性…」可以查看版本、自动更新状态与可用更新。详情见[升级说明](docs/README.zh-CN.md#升级与兼容性)。
+**自动更新**　0.19.2 起，主窗口就绪约 5 秒后检查 GitHub 稳定版，每个本地自然日最多一次。Zotero 仍按原有偏好管理自动更新。「工具 → PaperBridge → 更多操作 → 检查更新与兼容性…」可以查看版本、自动更新状态与可用更新。详情见[升级说明](docs/README.zh-CN.md#升级与兼容性)。
+
+**提醒单台设备**　在「工具 → PaperBridge → 成员管理… → 已授权 → 详情」查看自动更新设置、上次检查和失败原因。可向版本落后的设备发送提醒。未上报版本时可复制文字私发。详见[管理员指南](docs/membership.zh-CN.md#提醒一台设备)。
 
 **群组版本要求**　0.19.0 起，主管理员在「工具 → PaperBridge → 成员管理… → 版本要求」为每一版选择「可选」「仅提醒」或「必须升级」。所有新版本默认可选。已授权设备覆盖安装即可。0.18.0 及以前的设备需要先更新一次才能收到弹窗。见[设置与撤销](docs/membership.zh-CN.md#版本要求)。
 

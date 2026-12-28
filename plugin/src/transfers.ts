@@ -5,6 +5,8 @@ export class Transfers {
   private write: Promise<void> = Promise.resolve();
   private byKey = new Map<string, Promise<void>>();
 
+  get busy() { return this.byKey.size>0; }
+
   run<T>(lane: 'read' | 'write', key: string, fn: () => Promise<T>): Promise<T> {
     return this.reserve(lane, [key], fn);
   }

@@ -2,7 +2,8 @@ import { meets, noticeText, stableVersion, type UpdateNotice } from './client-ve
 import { assertSupportedBuild } from './compatibility.ts';
 import type { Host } from './host.ts';
 
-const ID = 'paperbridge@local.research';
+import { addonID as ID, automaticMode, bindManager, lastCheck, recordCheck, managerFailure,
+  installFailure, stopReports, type Outcome } from './update-health.ts';
 const LABEL = '检查更新与兼容性…';
 const topics = ['update-downloaded', 'update-staged'];
 
@@ -75,26 +76,34 @@ export async function checkVersion(h: Host): Promise<string> {
   ];
   const warning = pendingWarning(OS, await readyUpdate(h));
   if (warning) lines.push(warning);
+  const at=Date.now();
+  const failed=(why:Outcome)=>{recordCheck(h,at,why);return failure;};
   const failure = '未能确认更新。请检查 GitHub 连接，稍后在「工具 → 插件」里重试。';
   try {
     const { AddonManager: manager } = h.ChromeUtils.importESModule('resource://gre/modules/AddonManager.sys.mjs');
     const addon = await manager.getAddonByID(ID);
     if (!addon?.isActive || addon.version !== h.pluginVersion) throw Error('inactive');
-    const automatic = manager.updateEnabled && manager.shouldAutoUpdate(addon);
+    bindManager(h,manager,addon);
+    const automatic = automaticMode(h)==='on';
     lines.push('自动更新 · ' + (automatic ? '已启用' : '未启用') + '（由 Zotero 管理）');
     const result = await new Promise<string>((resolve, reject) => {
       let offered = '';
       let invalid = false;
-      const timer = h.setTimeout(() => resolve(failure), 20000);
+      let done=false;
+      const timer = h.setTimeout(() => {done=true;resolve(failed('timeout'));}, 20000);
       try {
         addon.findUpdates({
           onUpdateAvailable(_addon: any, install: any) {
-            offered = /^\d+\.\d+\.\d+$/.test(install?.version) ? install.version : '';
+            offered = stableVersion(install?.version) ? install.version : '';
             invalid = !offered;
           },
           onUpdateFinished(_addon: any, status: number) {
+            if (done) return;
+            done=true;
             h.clearTimeout(timer);
-            if (invalid || status !== manager.UPDATE_STATUS_NO_ERROR) return resolve(failure);
+            if (invalid || status !== manager.UPDATE_STATUS_NO_ERROR)
+              return resolve(failed(invalid ? 'invalid' : managerFailure(status)));
+            recordCheck(h,at,offered?'available':'current',offered);
             resolve(offered
               ? '发现兼容版 ' + offered + '。可在「工具 → 插件」中检查并安装更新。'
               : '本次检查未发现更高的兼容版本。');
@@ -107,7 +116,7 @@ export async function checkVersion(h: Host): Promise<string> {
     });
     lines.push(result);
   } catch {
-    lines.push(failure);
+    lines.push(failed('manager'));
   }
   return lines.join('\n');
 }
@@ -120,48 +129,61 @@ const channel = releases+'latest/download/updates.json';
 const pending = new WeakSet<Host>();
 const trustedReleaseHost = (url:string) => /^https:\/\/(?:github\.com|release-assets\.githubusercontent\.com|objects\.githubusercontent\.com)\//.test(url);
 
-export async function releaseInfo(h:Host,version:string) {
-  if (!stableVersion(version) || !meets(version,'0.19.0')) throw Error('target');
+export function releaseInfo(h:Host,version:string) {
+  if (!stableVersion(version) || !meets(version,'0.19.0')) return Promise.reject(Error('target'));
+  return readRelease(h,version);
+}
+class CheckFailure extends Error {
+  constructor(readonly reason:Outcome) { super(reason); }
+}
+const releaseLink=(version:string)=>releases+'download/v'+version+'/PaperBridge-'+version+'.xpi';
+async function readRelease(h:Host,target?:string,signal?:AbortSignal) {
   const {OS,appBuildID} = h.Services.appinfo;
   assertSupportedBuild(h.Zotero.version,OS,appBuildID);
-  const base = releases+'download/v'+version+'/';
-  const link = base+'PaperBridge-'+version+'.xpi';
+  const url=target ? releases+'download/v'+target+'/updates.json' : channel;
   const abort = new (h.Zotero.getMainWindow().AbortController)();
-  const timer = h.setTimeout(()=>abort.abort(),20000);
+  const cancel=()=>abort.abort();
+  signal?.addEventListener('abort',cancel,{once:true});
+  const timer = h.setTimeout(cancel,20000);
   try {
-    const res = await fetch(base+'updates.json',{
+    const res = await fetch(url,{
       redirect:'follow',cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',signal:abort.signal,
     });
     if (!res.ok || !trustedReleaseHost(res.url)) {
       await res.body?.cancel().catch(()=>{});
-      throw Error('unpublished');
+      throw new CheckFailure(res.ok?'invalid':'http');
     }
     const reader = res.body?.getReader();
-    if (!reader) throw Error('release_empty');
+    if (!reader) throw new CheckFailure('invalid');
     let text = '', size = 0;
     const decoder = new TextDecoder();
     try {
       for (;;) {
         const chunk = await reader.read();
         if (chunk.done) break;
-        if ((size += chunk.value.byteLength)>16384) throw Error('release_size');
+        if ((size += chunk.value.byteLength)>16384) throw new CheckFailure('invalid');
         text += decoder.decode(chunk.value,{stream:true});
       }
     } finally { await reader.cancel().catch(()=>{}); }
     const feed = JSON.parse(text+decoder.decode());
     const updates = feed?.addons?.[ID]?.updates;
     const info = updates?.[0], app = info?.applications?.zotero;
-    if (!Array.isArray(updates) || updates.length!==1 || info?.version!==version ||
-        info?.update_link!==link || typeof info?.update_hash!=='string' ||
-        !/^sha256:[a-f0-9]{64}$/.test(info.update_hash) ||
-        app?.strict_min_version!==h.Zotero.version || app?.strict_max_version!==h.Zotero.version)
-      throw Error('unverified_release');
-    return {version,link,hash:info.update_hash as string};
-  } finally { h.clearTimeout(timer); }
+    const version=info?.version;
+    if (!Array.isArray(updates) || updates.length!==1 || !stableVersion(version) ||
+        (target && version!==target) || info?.update_link!==releaseLink(version) ||
+        typeof info?.update_hash!=='string' || !/^sha256:[a-f0-9]{64}$/.test(info.update_hash))
+      throw new CheckFailure('invalid');
+    if (app?.strict_min_version!==h.Zotero.version || app?.strict_max_version!==h.Zotero.version)
+      throw new CheckFailure('incompatible');
+    return {version,link:releaseLink(version),hash:info.update_hash as string};
+  } catch (error) {
+    if (error instanceof CheckFailure) throw error;
+    throw new CheckFailure(abort.signal.aborted ? 'timeout' : error instanceof SyntaxError ? 'invalid' : 'network');
+  } finally { h.clearTimeout(timer); signal?.removeEventListener('abort',cancel); }
 }
 
 // Before a rule can interrupt anyone, prove the pinned asset itself is
-// downloadable. Do this on the owner's desktop only, never on the VPS.
+// downloadable. This runs on the manager's desktop only.
 export async function verifyPublishedPackage(h:Host,version:string) {
   const {link,hash}=await releaseInfo(h,version);
   const win=h.Zotero.getMainWindow();
@@ -197,13 +219,37 @@ export async function verifyPublishedPackage(h:Host,version:string) {
   } finally { h.clearTimeout(timer); }
 }
 
-// Invoked only by the member's upgrade button. Let Zotero download and
+// Both paths pin the same public feed, package hash, identity, version and host.
+async function installRelease(manager:any,addon:any,h:Host,{version,link,hash}:Awaited<ReturnType<typeof readRelease>>,
+  allowed:()=>boolean,automatic:boolean) {
+    const install = await manager.getInstallForURL(link,{
+      hash,version,name:'PaperBridge',type:'extension',isUserRequestedUpdate:!automatic,
+      promptHandler: async (info:any)=>{
+        const replacement = info?.addon;
+        if (!allowed() || info?.existingAddon?.id!==ID || info.existingAddon.version!==h.pluginVersion ||
+            replacement?.id!==ID || replacement.version!==version || replacement.type!==addon.type ||
+            replacement.updateURL!==channel || !replacement.isCompatible || replacement.appDisabled ||
+            info.install?.sourceURI?.spec!==link || info.install?.error)
+          throw new CheckFailure('package');
+      },
+    });
+    if (!allowed() || install?.sourceURI?.spec!==link || typeof install.install!=='function')
+      throw new CheckFailure('install');
+    try { await install.install(); }
+    catch (error) {
+      if (error instanceof CheckFailure) throw error;
+      throw new CheckFailure(installFailure(install.error));
+    }
+}
+
+// The member's upgrade button uses the tagged release. Let Zotero download and
 // verify the bytes. Validate the actual add-on before its installer runs,
 // including after an account change, window close or superseding policy.
 export async function updateForGroup(h: Host, win: any, notice: UpdateNotice, live: () => boolean) {
   const active = () => live() && !win.closed;
   if (!active() || pending.has(h)) return '已有更新正在进行。';
   pending.add(h);
+  const at=Date.now();
   try {
     if (!stableVersion(h.pluginVersion) || !stableVersion(notice.minimum) ||
         meets(h.pluginVersion,notice.minimum)) return '请重新检查群组要求。';
@@ -212,24 +258,14 @@ export async function updateForGroup(h: Host, win: any, notice: UpdateNotice, li
     const allowed = () => active() && addon?.isActive && addon.id===ID && addon.version===h.pluginVersion &&
       addon.updateURL===channel && manager.checkUpdateSecurity && manager.updateEnabled;
     if (!allowed()) return '请在「工具 → 插件」中更新 PaperBridge，或向管理员索取新版安装包。';
+    bindManager(h,manager,addon);
     const {version,link,hash} = await releaseInfo(h,notice.minimum);
+    recordCheck(h,at,'available',version);
     if (!allowed()) return '';
-    const install = await manager.getInstallForURL(link,{
-      hash,version,name:'PaperBridge',type:'extension',isUserRequestedUpdate:true,
-      promptHandler: async (info:any)=>{
-        const replacement = info?.addon;
-        if (!allowed() || info?.existingAddon?.id!==ID || info.existingAddon.version!==h.pluginVersion ||
-            replacement?.id!==ID || replacement.version!==version || replacement.type!==addon.type ||
-            replacement.updateURL!==channel || !replacement.isCompatible || replacement.appDisabled ||
-            info.install?.sourceURI?.spec!==link || info.install?.error)
-          throw Error('unverified_update');
-      },
-    });
-    if (!allowed() || install?.sourceURI?.spec!==link || typeof install.install!=='function')
-      throw Error('unexpected_install');
-    await install.install();
+    await installRelease(manager,addon,h,{version,link,hash},allowed,false);
     return '请等待 Zotero 启用新版插件。若仍显示旧版本，请在插件管理器查看状态。';
-  } catch {
+  } catch (e) {
+    if (active()) recordCheck(h,at,e instanceof CheckFailure ? e.reason : 'install');
     return '未能完成更新。请确认能连接 GitHub，或向管理员索取兼容的安装包，在「工具 → 插件」中安装后重试。';
   } finally {
     pending.delete(h);
@@ -265,4 +301,76 @@ export function addUpdateAction(h: Host, win: any, menu: any) {
     }
   });
   menu.appendChild(action);
+}
+
+// One profile, one local calendar day. No per-window polling, group credentials
+// or changes to Zotero's own update timer, preferences or other extensions.
+const watching=new WeakMap<Host,()=>void>();
+export function startUpdateChecks(h:Host,idle:()=>boolean=()=>true) {
+  const previous=watching.get(h);
+  if (previous) return previous;
+  let live=true,manager:any,timer:ReturnType<typeof setTimeout>|undefined,abort:AbortController|undefined;
+  const failed=(install:any,download:boolean)=>{
+    if (!live || install?.existingAddon?.id!==ID || install.existingAddon.version!==h.pluginVersion) return;
+    recordCheck(h,Date.now(),installFailure(install.error,download));
+  };
+  const listener={
+    onDownloadFailed:(install:any)=>failed(install,true),
+    onInstallFailed:(install:any)=>failed(install,false),
+  };
+  const stop=()=>{
+    live=false;
+    if (timer!==undefined) h.clearTimeout(timer);
+    abort?.abort();
+    try {manager?.removeInstallListener(listener);} catch { /* Unloading. */ }
+    stopReports(h);
+    watching.delete(h);
+  };
+  watching.set(h,stop);
+  const run=async(addon:any)=>{
+    const at=Date.now();
+    const last=lastCheck(h);
+    if (!live || pending.has(h) || (last.checkedAt<=at &&
+        new Date(last.checkedAt).toDateString()===new Date(at).toDateString())) return;
+    // A global opt-out is also an opt-out from automatic network checks.
+    // Per-plugin opt-out keeps the compatibility check advisory.
+    if (automaticMode(h)==='global_off') return;
+    pending.add(h);
+    recordCheck(h,at,'interrupted','',true);
+    try {
+      if (addon?.id!==ID || !addon.isActive || addon.version!==h.pluginVersion)
+        throw new CheckFailure('manager');
+      if (!manager.checkUpdateSecurity || addon.updateURL!==channel) throw new CheckFailure('security');
+      if (h.Services.io?.offline) throw new CheckFailure('offline');
+      const win=h.Zotero.getMainWindow();
+      abort=new win.AbortController();
+      const release=await readRelease(h,undefined,abort?.signal);
+      if (!live) return;
+      if (meets(h.pluginVersion,release.version)) {
+        recordCheck(h,at,'current');
+        return;
+      }
+      recordCheck(h,at,'available',release.version);
+      const allowed=()=>live && !win.closed && idle() && addon.isActive && addon.id===ID &&
+        addon.version===h.pluginVersion && manager.checkUpdateSecurity && addon.updateURL===channel &&
+        automaticMode(h)==='on';
+      if (!allowed()) return;
+      const active=await manager.getAllInstalls();
+      if (!allowed() || active.some((x:any)=>x.existingAddon?.id===ID || x.addon?.id===ID)) return;
+      await installRelease(manager,addon,h,release,allowed,true);
+    } catch (e) {
+      if (live) recordCheck(h,at,e instanceof CheckFailure ? e.reason : 'manager');
+    } finally {pending.delete(h);}
+  };
+  void Promise.resolve(h.Zotero.uiReadyPromise).then(async()=>{
+    if (!live) return;
+    assertSupportedBuild(h.Zotero.version,h.Services.appinfo.OS,h.Services.appinfo.appBuildID);
+    manager=h.ChromeUtils.importESModule('resource://gre/modules/AddonManager.sys.mjs').AddonManager;
+    const addon=await manager.getAddonByID(ID);
+    if (!live) return;
+    bindManager(h,manager,addon);
+    try {manager.addInstallListener(listener);} catch { /* Optional native failure events. */ }
+    timer=h.setTimeout(()=>{ void run(addon).catch(()=>{}); },5000);
+  }).catch(()=>{if (live) recordCheck(h,Date.now(),'manager');});
+  return stop;
 }

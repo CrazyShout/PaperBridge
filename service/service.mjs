@@ -2,6 +2,7 @@ import { compressedBlocks, sealedRead } from './sealed.mjs';
 import { pairPool } from './paired.mjs';
 import { deviceUsage, flushUsage } from './usage.mjs';
 import { fetchEntry, parsePack, publishPack } from './pack.mjs';
+import { sessionUpdate } from './update-health.mjs';
 import { clientPolicy, deviceRule, observeVersion } from './client-policy.mjs';
 import { authorizePolicy } from './policy.mjs';
 import { membershipHandler, sessionMembership } from './membership.mjs';
@@ -523,7 +524,8 @@ export async function startService(config, injected = {}) {
         const membershipInfo = sessionMembership(store,config,live);
         usage?.connected();
         json({
-          ...(membershipInfo ? { deviceStats: 1, activityFeed: 1, clientPolicy:clientPolicy(store.db,config,version) } : {}),
+          ...(membershipInfo ? { deviceStats: 1, activityFeed: 1, clientPolicy:sessionUpdate(
+            store.db,live.owner,version,req.headers['x-paperbridge-update'],clientPolicy(store.db,config,version),res) } : {}),
           ...(membershipInfo ? {membership: membershipInfo} : {}),
           schemaVersion: 1,
           userId: session.userId,

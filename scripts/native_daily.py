@@ -52,9 +52,11 @@ def run(executable, root):
                 "owner-rejects-corrupt-xpi", "owner-schedules-version", "owner-rollback-without-github",
                 "directory-number-collapsed", "directory-expanded", "directory-toggle-local",
                 "directory-current-independent", "alignment-directory-multiple",
+                "update-check-and-failure", "update-privacy", "update-old-fallback", "alignment-update-status",
+                "reminder-cancel", "reminder-rejects-unverified-package", "reminder-one-device-only",
                 "directory-refresh-by-device", "independent-details-and-roles", "details-no-write",
                 "release-requirement", "optional-no-forced-dialog", "earlier-wrapper-restored"}
-    if (report.get("result") != "pass" or len(report.get("checks", [])) < 119 or
+    if (report.get("result") != "pass" or len(report.get("checks", [])) < 126 or
             not expected.issubset(report["checks"])):
         raise RuntimeError("Incomplete native checks")
 

@@ -2,6 +2,12 @@
 
 Versions 0.12 through 0.19 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
 
+## Update checks in 0.19.2
+
+On each supported platform, use a disposable profile with the native update timer recently fired. Observe an automatic request to the public feed about five seconds after UI readiness. Repeat on the same local day and check that the startup request is skipped. Exercise a global opt-out, a per-extension opt-out and a valid upgrade with a known package digest. Keep the native security checks enabled. Separately simulate a failed request and verify the next successful result replaces the error.
+
+In an isolated membership group, send a reminder from the owner to an older test device. Confirm a second click is rate limited, the recipient still has normal access, and the administrator sees pending, sent and updated states. Verify that another device is unaffected and group rules did not change. Check that raw error text and private URLs never reach the management panel.
+
 ## Device summaries in 0.19.1
 
 On both desktop builds, check the authorized list with current, lagging and missing reports. Confirm that exact publication counts appear only in the correct device’s details. Exercise a reorder on refresh, multiple devices for the same user, missing version reports, early invitations, the owner’s protected device and long text at narrow widths. Verify that expanding a row makes no management request. Test revoke confirmation on a synthetic device only.

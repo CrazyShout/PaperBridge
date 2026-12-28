@@ -1,4 +1,5 @@
 var controller;
+var stopUpdateChecks;
 var startupGeneration = 0;
 var loginTimer;
 var waitingGeneration;
@@ -27,7 +28,7 @@ async function startup({ rootURI, version }, reason) {
   if (generation !== startupGeneration) return;
   try {
     Services.scriptloader.loadSubScript(rootURI + 'plugin.js', this);
-    const next = await ZGCS.start({
+    const host = {
       Zotero,
       Services,
       IOUtils,
@@ -39,13 +40,16 @@ async function startup({ rootURI, version }, reason) {
       rootURI,
       pluginVersion: version,
       justInstalled: reason === 5, // Zotero ADDON_INSTALL, never an ordinary startup or update
-    });
+    };
+    const next = await ZGCS.start(host);
     if (generation !== startupGeneration) {
       await next?.stop();
       return;
     }
     controller = next;
     for (const win of Zotero.getMainWindows()) controller?.attachWindow(win);
+    if (controller) stopUpdateChecks = ZGCS.startUpdateChecks?.(host, () =>
+      generation === startupGeneration && next.updateIdle());
   } catch (error) {
     if (error?.code === 'account_changed' && generation === startupGeneration &&
         await waitForMemberLogin(generation, { rootURI, version }).catch(() => false)) return;
@@ -76,6 +80,8 @@ function onMainWindowUnload({ window }) {
 async function shutdown() {
   ++startupGeneration;
   clearTimeout(loginTimer);
+  stopUpdateChecks?.();
+  stopUpdateChecks = undefined;
   waitingGeneration = undefined;
   const previous = controller;
   controller = undefined;

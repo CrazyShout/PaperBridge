@@ -28,6 +28,10 @@ Revoke a misplaced invitation or device with `withdraw`. Preserve only its ID fo
 
 The public XPI trusts the publisher of the GitHub release channel. Zotero requests a fixed HTTPS URL without a group or account ID in the URL. GitHub can observe normal network request metadata. The XPI digest checks package integrity against the published manifest. It cannot establish independent publisher identity if the release account is compromised. Protect release permissions, review the exact artifact, and use the native plugin settings to control automatic updates. Device and storage credentials stay out of these assets.
 
+From 0.19.2, a once-per-local-day startup check supplements Zotero’s normal schedule. It requests the fixed public feed without credentials, validates its size, version, URL, digest and host constraints, then lets Zotero verify the replacement. The global update preference can disable this request. A per-add-on opt-out disables automatic installation. A group can suggest a release. It cannot supply the asset, change a preference, or silently install an arbitrary package.
+
+The membership service keeps the latest device update summary and the latest reminder for that device. It validates a small allowlist of outcomes and timestamps. No raw exception, filesystem path, reading event or network trace belongs in these fields. The check time comes from the device clock. A reported version or setting conveys no privilege. The existing administrative scope applies to these fields.
+
 ## Sponsored renewal and temporary files
 
 An operator can authorize periodic revalidation of an existing dedicated administrator enrollment. Successful checks extend only the sponsorship used by invitation devices. The original API key remains subject to Zotero revocation. No invitation device can trigger a renewal over HTTP. Backup restoration clears sponsorship and disables prior devices. A stolen device still needs explicit withdrawal. Unlinked temporary files can occupy disk and OS page cache until eviction. Use private storage and protect the host. Do not rely on removing a cloud object to revoke access to an already verified copy.

@@ -844,3 +844,27 @@ test('426 survives a cached read session and clears only after a fresh successfu
     assert(headers.every(v=>v===h.pluginVersion));
   }finally{c.close();await fixture.close();}
 });
+
+test('only an authenticated daily session carries the small update summary',async()=>{
+  const {recordCheck,bindManager}=await import('../plugin/src/update-health.ts');
+  const records=[];
+  const session={schemaVersion:1,userId:'7',storageNamespace:'test-space',groups:[{groupId:'123',write:true}],
+    membership:{groupId:'123',deviceId:'a'.repeat(36),role:'owner'}};
+  const fixture=await listen((req,res)=>{
+    records.push([req.url,req.headers['x-paperbridge-update']]);
+    res.end(JSON.stringify(req.url==='/v1/session'?session:req.url==='/v1/manage'?{}:manifest));
+  });
+  const h={pluginVersion:'0.19.2',Zotero:{getMainWindow:()=>({AbortController}),Users:{getCurrentUserID:()=>7}},setTimeout,clearTimeout};
+  const config={endpoint:fixture.url,storageNamespace:'test-space',groupIds:['123'],expectedUserId:'7',sessionToken:'b'.repeat(64),maxBytes:4096};
+  const a=new Transport(h,{...config,daily:true}), b=new Transport(h,config);
+  const at=Date.now();
+  bindManager(h,{updateEnabled:true,shouldAutoUpdate:()=>true},{version:h.pluginVersion,isActive:true});
+  recordCheck(h,at,'network');
+  try {
+    await a.validateConnection();await a.manifest(identity);await a.manage({action:'list'});
+    await b.validateConnection();
+    assert.equal(records.length,4);
+    assert.deepEqual(records[0],['/v1/session','on|'+at+'|network|']);
+    assert(records.slice(1).every(([,v])=>v===undefined));
+  }finally{a.close();b.close();await fixture.close();}
+});

@@ -1,5 +1,14 @@
 # PaperBridge manifest service
 
+## Device update reports and reminders (0.19.2)
+
+Upgrade the service before using the new management fields. Stop writes and verify the backup. The next start adds a small SQLite table with at most one row per device. Revocation clears that row. No new port, job, external messaging service or package cache is needed.
+
+- Preserve `X-PaperBridge-Update` on authenticated session requests. It contains only the automatic update setting, local check time in milliseconds, a fixed outcome code and an optional offered version. Missing or malformed reports leave transfers alone. The server accepts a report only after the live session check. Never log raw headers or request bodies.
+- The authorized statistics view includes these fields on clients from 0.19.2. An absent report has no implied setting. An administrator can see only the managed devices already in that view.
+- A `remind` management action accepts only a device ID and a target release. The sender verifies the public asset locally. The service revalidates both parties against Zotero, checks the sender's role and requires a target above the recipient’s last reported build and at most the sender's build. Device versions are self-reported. No arbitrary message, command or download URL can be supplied.
+- Reminders are optional. The next eligible session carries an advisory response for that device only. Unmet group rules take precedence. An unsatisfied reminder expires after seven days. The toolbar can keep the reminder for up to an hour after first delivery. A completed response proves only that it was sent. A device can be reminded at most once every 24 hours.
+
 ## Version requirements (0.19)
 
 With membership enabled, a new service has zero version rules. Update the server first and move devices to 0.19.0 or later through ordinary plugin updates. Only the pinned owner can edit a rule. Other administrators can review it. Later releases remain optional until explicitly configured.

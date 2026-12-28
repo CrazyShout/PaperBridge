@@ -273,6 +273,7 @@ async function startup({ rootURI, version:installedVersion }) {
       let versions={revision:'initial',now:Date.now(),rules:[]};
       const savedVersions=[];
       let testList, listCalls=0;
+      const reminders=[];
       c.transport.manage = async (data) => {
         if (data.action === 'list') {
           listCalls++;
@@ -285,6 +286,13 @@ async function startup({ rootURI, version:installedVersion }) {
             }}),
             ...testList,
           };
+        }
+        if (data.action === 'remind') {
+          reminders.push(data);
+          const device=testList.items.find(x=>x.id===data.id);
+          const reminder={state:'pending',target:data.target,sentAt:testList.stats.now,fetchedAt:0};
+          device.update={reminder,health:null};
+          return reminder;
         }
         if (data.action === 'clients') {
           if(data.revision!==versions.revision)throw Error('revision');
@@ -420,7 +428,7 @@ async function startup({ rootURI, version:installedVersion }) {
       const baseCalls=listCalls;
       toggle.click();
       check(toggle.textContent==='收起' && toggle.getAttribute('aria-expanded')==='true' && !detail.hidden &&
-        ['目录确认','12 / 24 条','最近检查','文献上报','设备编号','申请时间','撤销权限'].every(s=>detail.textContent.includes(s)),
+        ['目录确认','12 / 24 条','目录检查','文献上报','设备编号','申请时间','撤销权限'].every(s=>detail.textContent.includes(s)),
         'directory-expanded');
       await inspectLayout('directory-open');
       toggle.click();
@@ -464,6 +472,57 @@ async function startup({ rootURI, version:installedVersion }) {
       await waitUntil(()=>cards().length===6 && cards()[3].textContent.includes('855 / 856 条'));
       check(cards()[3].textContent.includes('待更新') && !cards()[0].querySelector('.pb-device-details').childNodes.length,
         'directory-refresh-by-device');
+      const failure={automatic:'on',result:'timeout',checkedAt:now-20000,offer:''};
+      const health={automatic:'plugin_off',result:'current',checkedAt:now-20000,offer:''};
+      testList.updateSupport=1;
+      testList.ownerUpdate={health,reminder:null};
+      testList.items[0].clientVersion=installedVersion;
+      testList.items[0].update={health:failure,reminder:null};
+      testList.items[1].clientVersion=installedVersion;
+      testList.items[1].update={health:{...failure,result:'private-error'},reminder:null};
+      button('刷新').click();
+      await waitUntil(()=>cards().length===6 && cards()[0].textContent.includes('更新检查异常'));
+      const [failed,invalid,eligible,unknown,early,mine]=cards();
+      open(failed);open(invalid);
+      check(failed.textContent.includes('自动更新已开启') && failed.textContent.includes('上次检查') &&
+        failed.textContent.includes('失败原因连接 GitHub 超时') &&
+        !failed.querySelector('.pb-remind'),'update-check-and-failure');
+      check(mine.textContent.includes('本插件未开启') && !mine.querySelector('.pb-remind') &&
+        !panelText().includes('private-error') && invalid.textContent.includes('自动更新未上报'),'update-privacy');
+      check(unknown.querySelector('.pb-remind').textContent==='复制提醒' &&
+        eligible.querySelector('.pb-remind').textContent==='发送更新提醒' &&
+        early.querySelector('.pb-remind').textContent==='发送更新提醒','update-old-fallback');
+      await inspectLayout('update-status');
+      const backupFetch=globalThis.fetch,originalConfirm=host.Services.prompt.confirm;
+      try {
+        const control=eligible.querySelector('.pb-remind');
+        host.Services.prompt.confirm=()=>false;
+        control.click();
+        check(!reminders.length && !control.disabled,'reminder-cancel');
+        host.Services.prompt.confirm=()=>true;
+        const base='https://github.com/CrazyShout/PaperBridge/releases/download/v'+installedVersion+'/';
+        const xpi=base+'PaperBridge-'+installedVersion+'.xpi';
+        const entry={version:installedVersion,update_link:xpi,
+          update_hash:'sha256:f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d',
+          applications:{zotero:{strict_min_version:Zotero.version,strict_max_version:Zotero.version}}};
+        let badPackage=true;
+        globalThis.fetch=async url=>{
+          if(url!==xpi && url!==base+'updates.json')throw Error('unexpected-url');
+          const bytes=new win.TextEncoder().encode(url===xpi?(badPackage?'wrong':'fixture'):
+            JSON.stringify({addons:{'paperbridge@local.research':{updates:[entry]}}}));
+          const stream=new win.Response(bytes);
+          return {ok:true,url,body:stream.body,headers:stream.headers};
+        };
+        control.click();
+        await waitUntil(()=>panelText().includes('提醒未发送'));
+        check(!reminders.length && !control.disabled,'reminder-rejects-unverified-package');
+        badPackage=false;
+        control.click();control.click();
+        await waitUntil(()=>cards().length===6 && cards()[2].textContent.includes('待设备连接'));
+        check(reminders.length===1 && reminders[0].id===testList.items[2].id &&
+          reminders[0].target===installedVersion && cards()[2].querySelector('.pb-remind').disabled &&
+          !savedVersions.length && versions.rules.length===0,'reminder-one-device-only');
+      } finally {globalThis.fetch=backupFetch;host.Services.prompt.confirm=originalConfirm;}
       testList=undefined;
       button('刷新').click();
       await waitUntil(()=>cards().length===1);

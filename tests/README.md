@@ -2,6 +2,10 @@
 
 Use a clean checkout or extracted source with `npm ci --ignore-scripts` and `npm run check`. The automated suite uses temporary files, SQLite, loopback listeners and simulated upstream dependencies. It runs without Zotero credentials or a provider account. See the [results and limits](../docs/validation.md).
 
+## Startup checks and reminders
+
+Run `node --experimental-transform-types --test tests/update-health.test.mjs tests/transport.test.mjs` and `node --test service/test/membership.test.mjs` for synthetic timing, opt-out, error, access and targeted delivery cases. The native daily fixture checks the details view, unreported versions, failure descriptions, reminder confirmation, bad package rejection and repeated clicks. Refer to [the real-device checklist](../docs/validation.md#update-checks-in-0192) for network and restart coverage.
+
 ## Native plugin updates
 
 On macOS with Python 3.9+, OpenSSL 3+ and a trusted copy of Zotero, run `npm run build` followed by `python3 -B scripts/native_update.py --executable PATH_TO_ZOTERO_BINARY --previous PATH_TO_TRUSTED_OLDER_XPI`. Use only trusted packages. The test uses a signed-out temporary profile per case, a local HTTPS server and an ephemeral test CA inside that profile. It changes only the old fixture's update URL and serves the actual candidate XPI unchanged. An observer verifies host rejection of an incompatible release, hash rejection and native background installation. It also checks a synthetic personal attachment, a profile marker and the group sync preference. Append `--published` after publication to verify the GitHub channel and check that the installed version is not offered again. An unmodified 0.12.0 cannot update itself from its placeholder URL.

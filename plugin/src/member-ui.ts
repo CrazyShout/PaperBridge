@@ -1,4 +1,5 @@
 import { activeFloor, meets, parseVersionList, releaseChoices, stableVersion, type UpdateNotice } from './client-version.ts';
+import { healthLabel, reminderLabel, reminderText } from './update-health.ts';
 import { verifyPublishedPackage, updateForGroup } from './updates.ts';
 import { suggestedContact, verificationText, parseVerification, type GroupChoice } from './join.ts';
 import { usageView, date, bytes } from './usage.ts';
@@ -574,6 +575,13 @@ export async function managePanel(
     #paperbridge-panel .pb-admin .pb-pair {display:grid;align-items:baseline;grid-template-columns:66px minmax(0,1fr);column-gap:8px}
     #paperbridge-panel .pb-admin .pb-pair strong {font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums}
     #paperbridge-panel .pb-admin .pb-explain {grid-column:1/-1;font-size:12px}
+    #paperbridge-panel .pb-admin .pb-update-alert {color:#9a3412}
+    #paperbridge-panel .pb-admin .pb-update-row {border-top:1px solid var(--line);padding-top:12px}
+    #paperbridge-panel .pb-admin .pb-update-action {display:flex;align-items:center;gap:8px 14px;justify-content:space-between;
+      flex-wrap:wrap;margin-top:9px}
+    #paperbridge-panel .pb-admin .pb-update-action .pb-explain {font-size:12px;line-height:18px;color:var(--sub);
+      flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
+    #paperbridge-panel .pb-admin .pb-remind {color:var(--blue);font-weight:600;min-height:32px;padding:3px 10px}
     #paperbridge-panel .pb-admin .pb-device-actions {display:flex;justify-content:flex-end;margin:5px 0 -6px}
     #paperbridge-panel .pb-admin .pb-device-actions button {padding-inline:8px;min-height:32px;height:32px}
     #paperbridge-panel .pb-admin .pb-note {color:var(--sub);font-size:12px;line-height:19px;
@@ -674,7 +682,8 @@ export async function managePanel(
         for (const d of list.legacy.slice(0,128)) {
           if (!d || !['member','reader'].includes(d.role) || !/^[1-9][0-9]{0,14}$/.test(d.userId)) continue;
           all.push({id:d.id, userId:d.userId, name:'邀请设备', email:'早期邀请 · 由部署人员管理',
-            legacy:true, requested:d.role, role:d.role, status:'approved', usage:d.usage, clientVersion:d.clientVersion});
+            legacy:true, requested:d.role, role:d.role, status:'approved', usage:d.usage, clientVersion:d.clientVersion, update:d.update,
+            self:d.userId===String(h.Zotero.Users.getCurrentUserID())});
         }
       }
       const me = transport.session?.membership;
@@ -684,7 +693,7 @@ export async function managePanel(
           Object.hasOwn(list, 'ownerUsage') && !all.some(d=>d.id === me.deviceId)) {
         all.push({id:me.deviceId, userId:String(h.Zotero.Users.getCurrentUserID()),
           name:'我的设备', email:'当前 Zotero', status:'approved', ownerDevice:true, self:true,
-          requested:'admin', role:'admin', legacy:true, usage:list.ownerUsage, clientVersion:list.ownerVersion});
+          requested:'admin', role:'admin', legacy:true, usage:list.ownerUsage, clientVersion:list.ownerVersion, update:list.ownerUpdate});
       }
       if (initial && !all.some(d=>d.status==='pending') && all.some(d=>d.status==='approved')) tab='approved';
       initial=false;
@@ -1053,6 +1062,9 @@ export async function managePanel(
           const minimum = releases && activeFloor(releases.rules, releases.now);
           const below = minimum && !meets(installed, minimum);
           const versionText = stableVersion(installed) ? 'PaperBridge ' + installed : '版本未上报';
+          const updateSupport = list.updateSupport===1 && list.stats?.version===1;
+          const health = updateSupport && meets(installed,'0.19.2') ? healthLabel(d.update?.health,list.stats.now) : undefined;
+          const reminder = updateSupport ? reminderLabel(d.update?.reminder,list.stats.now) : undefined;
           const summary = block(identity, 'device-meta');
           if (usage) {
             const activity = block(summary, 'presence', usage.online ? '在线' : '离线');
@@ -1062,6 +1074,11 @@ export async function managePanel(
           if (releases) {
             const tag = block(summary, 'version', versionText + (below ? ' · 需升级' : ''));
             if (below) tag.classList.add('pb-version-low');
+          }
+          if (updateSupport) {
+            const status = block(summary,'update-status',health?.failed ? '更新检查异常' :
+              '自动更新 · '+(health?.automatic ?? '未上报'));
+            if (health?.failed) status.classList.add('pb-update-alert');
           }
           const allowed = !d.legacy && !d.self && (!d.ownerOnly || list.role === 'owner');
           const toggle = action(head, '详情', () => {
@@ -1117,15 +1134,75 @@ export async function managePanel(
             details.hidden = !open;
             details.replaceChildren();
             if (!open) return;
-            const info = block(details,'breakdown');
+            const target=h.pluginVersion;
+            let info = block(details,'breakdown');
             const pair = (label:string, value:string) => {
               const row = block(info, 'pair');
               el(row, 'span', label);
               el(row, 'strong', value);
             };
+            if (updateSupport) {
+              info.classList.add('pb-update-row');
+              pair('自动更新',health?.automatic ?? '未上报');
+              pair('上次检查',health ? health.checkedAt ? date(health.checkedAt,list.stats.now) : '尚未检查' : '未上报');
+              if (health) pair(health.failed?'失败原因':'检查结果',health.result);
+              if (reminder) pair('更新提醒',reminder.label+' · '+reminder.target+' · '+date(reminder.time,list.stats.now));
+              if (!health) block(info,'explain',meets(installed,'0.19.2') ?
+                '等待设备上报更新状态。' : '0.19.2 起可上报自动更新设置和检查结果。');
+              else if (health.failed) block(info,'explain','请在「工具 → PaperBridge → 更多操作 → 检查更新与兼容性」中重试。');
+            }
+            if (releases && stableVersion(target) && !d.ownerDevice && !d.self && d.id!==me?.deviceId &&
+                String(d.userId)!==String(h.Zotero.Users.getCurrentUserID()) &&
+                (list.role==='owner' || (!d.legacy && role!=='admin')) && !meets(installed,target)) {
+              const direct = updateSupport && meets(installed,'0.19.0');
+              const row=block(details,'update-action');
+              const hint=block(row,'explain',direct ?
+                (reminder?.cooling ? '每台设备 24 小时内只提醒一次。' : '仅提醒这台设备更新到 '+target+'，不限制传输。') :
+                '暂不支持设备内提醒。复制后可私发给组员。');
+              hint.setAttribute('role','status');
+              const label=direct ? '发送更新提醒' : '复制提醒';
+              const send=action(row,label,()=>void remind(target),'remind');
+              send.disabled=direct && !!reminder?.cooling;
+              async function remind(target:string) {
+                const ready=()=>ok() && current===version && send.isConnected && !send.disabled && !busy;
+                if (!ready()) return;
+                if (!direct) {
+                  try {
+                    await h.Zotero.Utilities.Internal.copyTextToClipboard(reminderText(target));
+                    hint.textContent='已复制，尚未发送。';
+                  } catch {hint.textContent='无法访问剪贴板，请手动通知组员。';}
+                  return;
+                }
+                if (!h.Services.prompt.confirm(win,'PaperBridge · 发送更新提醒',
+                    d.name+' · 设备 '+d.id.slice(0,8)+'\n\n建议更新到 '+target+'。下次连接时下发，不改变群组的版本要求。') ||
+                    !ready()) return;
+                busy=true;
+                send.disabled=true;
+                let saved=false;
+                try {
+                  hint.textContent='正在核验 GitHub 正式安装包…';
+                  try { await verifyPublishedPackage(h,target); }
+                  catch {hint.textContent='未能核验正式安装包，提醒未发送。';return;}
+                  if (!ok() || current!==version || !send.isConnected ||
+                      transport.session?.membership?.role!==list.role || transport.session?.membership?.deviceId!==me?.deviceId)
+                    return;
+                  const ack=await transport.manage({action:'remind',id:d.id,target});
+                  if (ack?.target!==target || !Number.isSafeInteger(ack.sentAt) || ack.sentAt<=0)
+                    throw new GateError('invalid_metadata');
+                  saved=true;
+                  hint.textContent='已提交，下次连接时下发。';
+                } catch (e) { if (ok()) {hint.textContent='请刷新后核对提醒状态。';error(e);} }
+                finally {
+                  busy=false;
+                  send.disabled=saved;
+                }
+                if (saved && ok() && send.isConnected) await reload();
+              }
+            }
+            if (updateSupport || details.querySelector('.pb-update-action')) info=block(details,'breakdown');
             if (usage) {
               pair('目录确认', usage.directory.progress);
-              pair('最近检查', usage.directory.checked);
+              pair('目录检查', usage.directory.checked);
               block(info, 'explain', '目录统计的是附件发布记录，含图片、快照及后来移入回收站的记录。PDF 在打开时按需下载。');
               if (usage.coverage) pair('文献上报', usage.coverage.updated);
               else block(info, 'explain', '等待设备上报本地文献数。请使用 0.18.0 或更高版本并完成目录检查。');
@@ -1183,7 +1260,7 @@ export async function managePanel(
         const note = list.stats?.version === 1
           ? '在线表示近 5 分钟有活动。目录同步只反映附件清单，点「详情」查看确认数。本地文献按篇去重，累计下载含重复传输。只上报汇总，不记录阅读明细。'
           : '升级到 0.16.0 或更高版本的服务后可查看设备统计。';
-        block(content,'note',note + (list.legacyMore ? ' 早期邀请仅展示前 128 台设备。' : ''));
+        block(content,'note',note + (list.updateSupport===1 ? ' 更新检查时间来自设备，已下发不代表已读。' : '') + (list.legacyMore ? ' 早期邀请仅展示前 128 台设备。' : ''));
       }
     } catch (e) {
       if (ok()) {

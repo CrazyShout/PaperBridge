@@ -1,4 +1,5 @@
 import { clientPolicies, clientVersion, deviceRule, requireVersion, setClientPolicy } from './client-policy.mjs';
+import { updateReader, reminderRecipient, sendReminder } from './update-health.mjs';
 import { usageReader } from './usage.mjs';
 import { groupPolicy, setGroupPolicy } from './policy.mjs';
 import { isIP } from 'node:net';
@@ -304,7 +305,7 @@ async function apply(store, c, authority, input, receipt, version) {
   }
   return response(store, c, existing());
 }
-function view(store, c, manager, who, withUsage) {
+function view(store, c, manager, who, withUsage, version) {
   const m = c.membership,
     db = store.db;
   const rows = db
@@ -316,6 +317,11 @@ function view(store, c, manager, who, withUsage) {
     )
     .all(m.siteId, m.groupId, sponsor(store, c).owner, manager);
   const metrics = withUsage ? usageReader(db,m.groupId) : null;
+  const updates = metrics && updateReader(db,version,metrics.now);
+  const device = id => {
+    const clientVersion=metrics.version(id);
+    return {usage:metrics.read(id),clientVersion,...(updates ? {update:updates(id,clientVersion)} : {})};
+  };
   // Legacy invitations have no contact form. They remain operator-managed
   // and are only shown to the pinned owner, without any credential material.
   const legacy = metrics && manager === 'owner' ? db.prepare(
@@ -326,12 +332,14 @@ function view(store, c, manager, who, withUsage) {
   ).all(sponsor(store,c).owner,m.groupId,m.adminDevice) : [];
   return {
     ...(metrics ? {
+      ...(updates ? {updateSupport:1,...(manager==='owner' ?
+        {ownerUpdate:updates(m.adminDevice,metrics.version(m.adminDevice))} : {})} : {}),
       stats: {version:1, now:metrics.now, total:metrics.total},
       clientPolicies: clientPolicies(db,c,metrics.now),
       ...(manager === 'owner' ? { ownerUsage: metrics.read(m.adminDevice), ownerVersion:metrics.version(m.adminDevice) } : {}),
       legacyMore: legacy.length>128,
       legacy: legacy.slice(0,128).map(d=>({
-        id:d.id, userId:d.recipient, role:d.canwrite?'member':'reader', usage:metrics.read(d.id), clientVersion:metrics.version(d.id),
+        id:d.id, userId:d.recipient, role:d.canwrite?'member':'reader', ...device(d.id),
       })),
     } : {}),
     role: manager,
@@ -340,7 +348,7 @@ function view(store, c, manager, who, withUsage) {
     items: rows.map((row) => {
       const { name, email } = JSON.parse(store.unseal(row.contact));
       return {
-        ...(metrics && row.status==='approved' ? {usage:metrics.read(row.request_id),clientVersion:metrics.version(row.request_id)} : {}),
+        ...(metrics && row.status==='approved' ? device(row.request_id) : {}),
         id: row.request_id,
         name,
         email,
@@ -378,12 +386,13 @@ async function manage(store, c, authority, token, session, data, withUsage, vers
     )
       throw denied();
   };
-  if (!['list', 'profile', 'policy', 'clients', 'approve', 'reject', 'revoke'].includes(data?.action))
+  if (!['list', 'profile', 'policy', 'clients', 'remind', 'approve', 'reject', 'revoke'].includes(data?.action))
     throw fail(400, 'invalid_application');
   exact(
     data,
     ['list', 'profile'].includes(data.action)
       ? 'action'
+      : data.action === 'remind' ? 'action id target'
       : data.action === 'clients' ? 'action revision mode minimum graceHours'
       : data.action === 'policy' ? 'action revision mode maxBytes retry'
       : data.action === 'approve'
@@ -398,8 +407,19 @@ async function manage(store, c, authority, token, session, data, withUsage, vers
     if (role !== 'owner') throw denied();
     return serverProfile(c);
   }
-  if (data.action === 'list') return view(store, c, role, session.userId, withUsage);
+  if (data.action === 'list') return view(store, c, role, session.userId, withUsage, version);
   if (typeof data.id !== 'string' || !uuid.test(data.id)) throw denied();
+  if (data.action === 'remind') {
+    const recipient=()=>reminderRecipient(db,m,account.owner,role,session.userId,version,data);
+    const userId=recipient();
+    await verifyAccount(store,c,authority,account,false,{userId,check:()=>{
+      check();
+      if (recipient()!==userId) throw denied();
+    }});
+    check();
+    if (recipient()!==userId) throw denied();
+    return sendReminder(db,data);
+  }
   const load = () =>
     db
       .prepare('SELECT * FROM applications WHERE request_id=? AND site=? AND group_id=? AND sponsor=?')

@@ -106,6 +106,10 @@ Only live, write-enabled owner and administrator devices may save policy changes
 
 Members retain explicit manual publication. Disabling automatic upload controls cooperative clients and does not revoke write access. Choose a read-only grant or revoke a device when write access must stop. The retries option concerns failed automatic uploads. Metadata waiting, download and explicit manual transfer paths retain their own retry behavior.
 
+## Per-device update diagnostics
+
+Back up the database and update the manifest service for 0.19.2. Keep normal device requests on their existing private route. If you filter headers, permit `X-PaperBridge-Update` on the session endpoint. See the [service guide](../service/README.md#device-update-reports-and-reminders-0192) for retention, supported devices and reminder limits. This migration leaves existing group minimums unchanged. Verify a disposable recipient before requesting any live rollout.
+
 ## Stable updates
 
 Use the [Zotero update manifest format](https://www.zotero.org/support/dev/zotero_7_for_developers#updaterdf_updatesjson) and [GitHub latest release asset link](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases). Keep the extension ID and the HTTPS feed URL stable. A fork needs its own ID, update source and release checks before distribution.

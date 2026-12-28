@@ -3,6 +3,7 @@ import { includesType, policyModes } from './policy.ts';
 import { Application, names, storeReceipt, exportServer } from './applications.ts';
 import { stateLabel, chooseGroup, requestForm, progressPanel, managePanel, uploadsPanel, upgradePanel, closePanel } from './member-ui.ts';
 export { runKeygen } from './invitation.ts';
+export { startUpdateChecks } from './updates.ts';
 import { addUpdateAction, watchHostUpdates, notifyUpdate } from './updates.ts';
 import { noticeText, type UpdateNotice } from './client-version.ts';
 import { assertSupportedBuild } from './compatibility.ts';
@@ -37,6 +38,11 @@ export class Controller {
   private guards = new ZoteroGuards(this);
   get isRunning() {
     return this.running;
+  }
+  updateIdle() {
+    return this.running && this.sameAccount() && !this.queueBusy && !this.queueClosing &&
+      !this.transfers.busy && !this.opening.size && !this.restartRequired && !this.state.isolationFault &&
+      !this.needsUpdate() && ![...this.windows.keys()].some(w=>w.document.getElementById('paperbridge-panel'));
   }
   guardReader(reader: any) {
     this.guards.guardReader(reader);
@@ -2105,6 +2111,11 @@ export class Onboarding {
   private retryAt = 0;
   private upgradeNeeded?: UpdateNotice;
   private watch?: any;
+  updateIdle():boolean {
+    if (this.current) return this.current.updateIdle();
+    return !this.stopped && !this.connecting && !this.app.pending && !this.packaged && !this.packageError &&
+      ![...this.windows.keys()].some(w=>w.document.getElementById('paperbridge-panel'));
+  }
   private discover() {
     const z = this.h.Zotero;
     const user = String(z.Users.getCurrentUserID() || '');

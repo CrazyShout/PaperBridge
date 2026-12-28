@@ -1,6 +1,9 @@
 import { automatic, type Task } from './queue.ts';
 const messages: Record<string, string> = {
   update_required:'本组需要新版 PaperBridge。请在「工具 → 插件」中更新，已连接设备无需重新申请。',
+  invalid_reminder:'提醒版本无效，请先更新管理员的插件。',
+  reminder_unavailable:'设备已更新或尚未上报版本，请刷新后再试。',
+  reminder_cooldown:'已为这台设备提交过提醒，请在 24 小时后再试。',
   invalid_client_policy:'无法核对版本要求。请刷新后重试，最低版本不能高于主管理员当前版本。',
   client_policy_limit:'已达到 64 条更新规则上限，请先将不再使用的旧规则改为可选。',
   client_policy_changed:'版本要求已被修改。请刷新后重新核对。',

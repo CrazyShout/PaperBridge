@@ -741,3 +741,139 @@ test('a newly required release stops a pending official check, not a cached appr
   assert.equal((await wait).error,'update_required');
   assert.equal(f.db.prepare('select count(*) n from device_usage where device_id=?').get(actor.requestId).n,0);
 });
+
+const v192=buildHeader('0.19.2');
+const healthList=(f,token=f.admin)=>f.http('manage',token,{action:'list'},200,{...v192,...statsHeaders});
+const healthSession=(f,token,health,version='0.19.2')=>
+  f.http('session',token,undefined,200,{...buildHeader(version),'X-PaperBridge-Update':health});
+const remind=(id,target='0.19.2')=>({action:'remind',id,target});
+
+test('only a validated successful session can write its own bounded, latest update report',async t=>{
+  const f=await fixture(t), a=f.client(), b=f.client('9','reader');
+  for (const d of [a,b]) {await d.apply();await d.decide();}
+  const now=Date.now();
+  const sample='on|'+now+'|available|0.20.1';
+  const report=await healthSession(f,a.token,sample);
+  assert.equal(report.clientPolicy.mode,'off');
+  assert(!JSON.stringify(report).includes('available'));
+  const reportDB=()=>f.db.prepare('SELECT * FROM device_updates').all();
+  assert.equal(reportDB().length,1);
+  const list=await healthList(f);
+  assert.equal(list.updateSupport,1);
+  assert.equal(list.ownerUpdate.health,null);
+  assert.deepEqual(list.items.find(d=>d.id===a.requestId).update.health,
+    {checkedAt:now,automatic:'on',result:'available',offer:'0.20.1'});
+  assert.equal(list.items.find(d=>d.id===b.requestId).update.health,null);
+  for (const bad of ['on|1|never|','on|0|network|','on|'+now+'|unknown|','on|'+(now+600000)+'|current|',
+    'plugin_off|'+now+'|install|leak','on|'+now+'|available|private-url','error|0|never|','x'.repeat(81),
+    sample+'|extra','on|'+now+'|available|','on|0|never|url']) {
+    await healthSession(f,b.token,bad);
+  }
+  await healthSession(f,b.token,sample,'0.19.1');
+  assert.equal(reportDB().length,1);
+  const next='global_off|0|never|';
+  await healthSession(f,a.token,next);
+  await healthSession(f,a.token,next);
+  assert.equal(reportDB().length,1);
+  assert.equal(reportDB()[0].health,next);
+  assert(!JSON.stringify(reportDB()).includes('0.20.1'));
+  await f.http('manage',a.token,{action:'list'},403,{...statsHeaders,...v192});
+  for (const h of [statsHeaders,v192,{...statsHeaders,...buildHeader('0.19.1')}]) {
+    const old=await f.http('manage',f.admin,{action:'list'},200,h);
+    assert(!('updateSupport' in old) && !('ownerUpdate' in old) && old.items.every(d=>!('update' in d)));
+  }
+  await f.http('session',a.token,undefined,200,buildHeader('0.19.1'));
+  assert.equal((await healthList(f)).items.find(d=>d.id===a.requestId).update.health,null);
+  await a.decide('revoke');
+  assert.equal(reportDB().length,0);
+});
+
+test('one optional targeted reminder survives restart, does not alter policy and clears on upgrade or revocation',async t=>{
+  const f=await fixture(t), a=f.client(), b=f.client('9','reader');
+  for (const d of [a,b]) {await d.apply();await d.decide();await f.http('session',d.token,undefined,200,buildHeader('0.19.1'));}
+  const send=(status)=>f.http('manage',f.admin,remind(a.requestId),status,v192);
+  const before=(await healthList(f)).clientPolicies;
+  const sent=await send(200);
+  assert.equal(sent.target,'0.19.2');
+  const read=async()=> (await healthList(f)).items.find(d=>d.id===a.requestId).update.reminder;
+  assert.deepEqual(await read(),{target:'0.19.2',sentAt:sent.sentAt,fetchedAt:0,state:'pending'});
+  assert.equal((await send(409)).error,'reminder_cooldown');
+  const other=await f.http('session',b.token,undefined,200,buildHeader('0.19.0'));
+  assert.equal(other.clientPolicy.mode,'off');
+  assert.equal((await read()).state,'pending');
+  await f.restart();
+  const old=await f.http('session',a.token,undefined,200,buildHeader('0.19.1'));
+  assert.equal(old.clientPolicy.mode,'warn');
+  assert.equal(old.clientPolicy.minimum,'0.19.2');
+  assert.equal(old.clientPolicy.enforceAt,0);
+  assert.equal(old.groups[0].write,true);
+  assert.equal((await read()).state,'sent');
+  const after=(await healthList(f)).clientPolicies;
+  assert.deepEqual(before.rules,after.rules);
+  assert.equal(before.revision,after.revision);
+  assert.equal((await healthSession(f,a.token,'on|0|never|')).clientPolicy.mode,'off');
+  assert.equal((await read()).state,'updated');
+  assert.equal((await send(409)).error,'reminder_unavailable');
+  await a.decide('revoke');
+  await send(403);
+});
+
+test('only authorized manager roles may remind an eligible device using a stable public version',async t=>{
+  const f=await fixture(t), a=f.client('8','admin'), b=f.client('9','reader'), c=f.client('10','admin');
+  for (const d of [a,b,c]) {await d.apply();await d.decide();}
+  const send=(sender,id,status,extra={},header=v192)=>f.http('manage',sender,{...remind(id),...extra},status,header);
+  await send(f.admin,b.requestId,409);
+  for (const d of [a,b,c]) await f.http('session',d.token,undefined,200,buildHeader('0.19.0'));
+  for (const value of ['0.20.0','0.19.1','javascript:','0.19.2?foo',1]) await send(a.token,b.requestId,400,{target:value});
+  await send(a.token,b.requestId,400,{message:'hello'});
+  await send(f.admin,b.requestId,400,{url:'https://example.org'});
+  await send(f.admin,b.requestId,400,{},buildHeader('0.19.1'));
+  await send(a.token,a.requestId,403);
+  await send(a.token,c.requestId,403);
+  await send(a.token,f.config.membership.adminDevice,403);
+  await send(b.token,c.requestId,403);
+  await send(f.sibling,b.requestId,403);
+  await send(a.token,randomUUID(),403);
+  await send(a.token,b.requestId,200);
+  await send(f.admin,c.requestId,200);
+  assert.equal((await healthList(f,a.token)).items.length,1);
+  assert.equal((await f.http('session',b.token,undefined,200,buildHeader('0.19.0'))).clientPolicy.mode,'warn');
+  f.state.members.splice(f.state.members.indexOf(8),1);
+  await send(f.admin,a.requestId,403);
+});
+
+test('group deadlines win, expiry and concurrent clicks never weaken controls or duplicate a reminder',async t=>{
+  const f=await fixture(t), a=f.client();await a.apply();await a.decide();
+  const old=buildHeader('0.19.0');
+  const get=(code=200)=>f.http('session',a.token,undefined,code,old);
+  await get();
+  const ask=()=>fetch('http://127.0.0.1:'+f.port+'/v1/manage',{method:'POST',headers:{
+    Authorization:'Bearer '+f.admin,'Content-Type':'application/json',...v192},body:JSON.stringify(remind(a.requestId))});
+  const replies=await Promise.all([ask(),ask()]);
+  assert.deepEqual(replies.map(r=>r.status).sort(),[200,409]);
+  await Promise.all(replies.map(r=>r.text()));
+  f.db.prepare('UPDATE device_updates SET sent=sent-8*86400000').run();
+  assert.equal((await get()).clientPolicy.mode,'off');
+  assert.equal((await healthList(f)).items[0].update.reminder.state,'expired');
+  await f.http('manage',f.admin,remind(a.requestId),200,v192);
+  const rule=await f.http('manage',f.admin,release('0.19.1','required','initial',24),200,v192);
+  const result=(await get()).clientPolicy;
+  assert.equal(result.mode,'required');
+  assert.equal(result.minimum,'0.19.1');
+  await f.http('manage',f.admin,release('0.19.1','required',rule.revision),200,v192);
+  await get(426);
+  assert.equal((await healthList(f)).items[0].update.reminder.state,'pending');
+});
+
+test('losing the managed device while checking permissions leaves no pending reminder',async t=>{
+  const f=await fixture(t), a=f.client();await a.apply();await a.decide();
+  await f.http('session',a.token,undefined,200,buildHeader('0.19.1'));
+  const inspect=f.authority.inspect.bind(f.authority);
+  f.authority.inspect=async(...args)=>{
+    const value=await inspect(...args);
+    if (args[5]?.recipient==='8') f.db.prepare('UPDATE invitations SET revoked=1 WHERE id=?').run(a.requestId);
+    return value;
+  };
+  await f.http('manage',f.admin,remind(a.requestId),403,v192);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM device_updates').get().n,0);
+});

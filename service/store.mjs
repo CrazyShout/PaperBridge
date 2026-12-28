@@ -1,3 +1,4 @@
+import { updateSchema } from './update-health.mjs';
 import { clientSchema } from './client-policy.mjs';
 import { usageSchema } from './usage.mjs';
 import { policySchema } from './policy.mjs';
@@ -122,6 +123,7 @@ export class Store {
       policySchema(db);
       usageSchema(db);
       clientSchema(db);
+      updateSchema(db);
       return new Store(db, key, lock, lockPath);
     } catch (e) {
       key?.fill(0);

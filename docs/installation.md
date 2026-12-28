@@ -1,10 +1,16 @@
 # Install in an existing Zotero library
 
+### Startup checks and device reminders in 0.19.2
+
+PaperBridge checks the stable GitHub feed about five seconds after the main window is ready, at most once per local calendar day per profile. Zotero's own timer and manual checks are independent. A global update opt-out skips the startup request. A plugin-specific opt-out permits a check without an automatic installation. Eligible idle clients use Zotero to install the verified compatible package. Existing approvals and user preferences survive the upgrade.
+
+With service 0.19.2, open 成员管理… → 已授权 → 详情 to view the latest reported automatic update setting, check time and short failure reason. Select 发送更新提醒 to suggest your published build to an older managed device. A connection on 0.19.0 or newer can carry the optional reminder. Use 复制提醒 to copy text for a device with an unknown version. The clipboard action sends nothing.
+
 ### Device summaries in 0.19.1
 
 On macOS and Windows, open Tools → PaperBridge → 成员管理… → 已授权. Each device shows its most recent connection, reported plugin version, directory status (目录同步), local PDF coverage (本地文献) and transfer totals. A caught-up directory can coexist with zero local downloads. Click 详情 for the acknowledged publication count, last directory check and device ID. For devices you manage, the revoke action is inside that section and requires confirmation. Opening or closing details uses the current snapshot. Use 刷新 to request new data.
 
-This patch is optional. It works with the existing 0.19.0 service and introduces no new reporting fields.
+The directory and PDF summaries remain available with the 0.19.0 service.
 
 ### Group upgrade prompts in 0.19.0
 
@@ -49,7 +55,7 @@ With the 0.16 service, authorized managers can see recent device activity, direc
 Use a [supported desktop build](supported-builds.md) on macOS or Windows 11 x64. Windows requires the OpenSSH Client optional feature. Install the same verified XPI on either platform. For [device approvals](membership.zh-CN.md), ask the [operator](operations.md) for the shared server profile. Legacy deployments can use private invitations.
 
 1. Join the group. Sign in to the usual Zotero profile and sync data until the group appears. Wait for the current sync to finish.
-2. Open Tools → Plugins → gear → Install Plugin From File… and choose the unextracted [PaperBridge 0.19.1 XPI](https://github.com/CrazyShout/PaperBridge/releases/download/v0.19.1/PaperBridge-0.19.1.xpi). Both platforms use the same XPI.
+2. Open Tools → Plugins → gear → Install Plugin From File… and choose the unextracted [PaperBridge 0.19.2 XPI](https://github.com/CrazyShout/PaperBridge/releases/download/v0.19.2/PaperBridge-0.19.2.xpi). Both platforms use the same XPI.
 3. Choose Tools → PaperBridge → 导入服务器设置或邀请… and verify the group, sender and destination. With a shared profile, enter your name, contact email and requested role. Send your numeric Zotero ID and ten-character device code to the administrator through a known private channel. Check 申请进度 or let the plugin poll while open. Each device needs approval. A legacy single-device invitation instead activates on confirmation and should be discarded after use.
 4. Use 检查服务连接 to check service access. Start Zotero normally next time. Keep your existing global sync preferences. The plugin intercepts native file transfer for the invited group while active. Other groups and the personal library retain their previous behavior.
 5. Open the PaperBridge status to check the current group policy. After approval, add an authorized stored file to the group from this desktop. Zotero syncs metadata first. In automatic mode, eligible new attachments then upload without a menu action. Double-click a paper’s attachment on the other device to fetch it. For an older attachment or manual mode, sync the record, then select the attachment or a note with embedded images and choose 发布所选附件…. Add a new attachment for a revision.
