@@ -1,5 +1,13 @@
 # PaperBridge manifest service
 
+## Missing publications (0.20.0)
+
+Upgrade the private manifest service before the clients. A managed session advertises `gapCheck: 1`. Only the authenticated, private route accepts `POST /v1/groups/<id>/gaps`. Never expose it on the public application endpoint. Allow `X-PaperBridge-Repair` on individual uploads.
+
+The JSON body contains only `purpose` and `keys`. Up to 128 distinct attachment keys fit in 2 KiB. An indexed lookup identifies at most 24 absent keys to verify with Zotero per call. Continue after the returned `examined` prefix. A writable member may use `repair` for eligible records attributed to their own account. Only live write-enabled managers can use `admin` for creator labels and the count of unverifiable keys. Attachment names and titles are resolved locally.
+
+Only one comparison runs at a time. Competing comparisons or elevated memory pressure can return `service_busy`. Respect retry delays. A comparison reads metadata only and creates no publication or gap table. Each repair uses an individual conditional upload with the policy generation and exact record version. Keep the manifest database and cloud objects backed up. An existing publication whose object has disappeared needs separate storage recovery.
+
 ## Device update reports and reminders (0.19.2)
 
 Upgrade the service before using the new management fields. Stop writes and verify the backup. The next start adds a small SQLite table with at most one row per device. Revocation clears that row. No new port, job, external messaging service or package cache is needed.

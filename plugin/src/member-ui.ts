@@ -1,4 +1,5 @@
 import { activeFloor, meets, parseVersionList, releaseChoices, stableVersion, type UpdateNotice } from './client-version.ts';
+import type { LoadGaps } from './gaps.ts';
 import { healthLabel, reminderLabel, reminderText } from './update-health.ts';
 import { verifyPublishedPackage, updateForGroup } from './updates.ts';
 import { suggestedContact, verificationText, parseVerification, type GroupChoice } from './join.ts';
@@ -462,6 +463,7 @@ export async function managePanel(
   transport: Transport,
   live: () => boolean,
   refresh: () => void,
+  loadGaps?:LoadGaps,
 ) {
   const ui = layout(win, '成员管理', '', 708, () => {});
   const { body, el, button } = ui;
@@ -586,6 +588,27 @@ export async function managePanel(
     #paperbridge-panel .pb-admin .pb-device-actions button {padding-inline:8px;min-height:32px;height:32px}
     #paperbridge-panel .pb-admin .pb-note {color:var(--sub);font-size:12px;line-height:19px;
       border-top:1px solid var(--line);padding:12px 0 10px;overflow-wrap:anywhere}
+    #paperbridge-panel .pb-admin .pb-gap-intro {display:flex;align-items:center;gap:18px;padding:21px 0 16px}
+    #paperbridge-panel .pb-admin .pb-gap-total {font-size:19px;line-height:26px;font-weight:680;letter-spacing:-.2px;margin-bottom:4px}
+    #paperbridge-panel .pb-admin .pb-gap {border-top:1px solid var(--line);padding:17px 0 19px;overflow-wrap:anywhere}
+    #paperbridge-panel .pb-admin .pb-gap-meta {display:flex;flex-wrap:wrap;align-items:center;gap:5px 12px;
+      color:var(--sub);font-size:12px;font-variant-numeric:tabular-nums}
+    #paperbridge-panel .pb-admin .pb-gap-date {margin-left:auto}
+    #paperbridge-panel .pb-admin .pb-gap-type {font-size:12px;color:#9a460d;font-weight:700;letter-spacing:.4px}
+    #paperbridge-panel .pb-admin .pb-gap-title {margin-top:9px;font-size:16px;line-height:23px;font-weight:650}
+    #paperbridge-panel .pb-admin .pb-gap-file {color:var(--sub);line-height:20px;font-size:13px;margin-top:3px;user-select:text}
+    #paperbridge-panel .pb-admin .pb-gap-bottom {display:flex;align-items:center;flex-wrap:wrap;gap:9px 12px;
+      background:#f5f8fc;border-radius:6px;padding:11px 14px;margin-top:12px}
+    #paperbridge-panel .pb-admin .pb-gap-info {flex:1 1 215px;line-height:20px;font-size:13px;overflow-wrap:anywhere}
+    #paperbridge-panel .pb-admin .pb-gap-by {color:var(--ink);font-weight:600;user-select:text}
+    #paperbridge-panel .pb-admin .pb-gap-reason {color:var(--sub);margin-top:2px}
+    #paperbridge-panel .pb-admin .pb-gap-locate {color:var(--blue);height:34px;min-height:34px;padding-inline:12px}
+    #paperbridge-panel .pb-admin .pb-gap-pages {display:flex;justify-content:flex-end;gap:14px;margin-bottom:12px}
+    @container (max-width: 525px) {
+      #paperbridge-panel .pb-admin .pb-nav {row-gap:1px}
+      #paperbridge-panel .pb-admin .pb-gap-date {margin-left:0}
+      #paperbridge-panel .pb-admin .pb-gap-bottom {padding:10px 11px}
+    }
     @container (max-width: 570px) {
       #paperbridge-panel .pb-admin .pb-metrics {grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);padding:12px;gap:12px}
       #paperbridge-panel .pb-admin .pb-header {flex-wrap:wrap;gap:5px 9px;padding:15px 16px 8px}
@@ -641,7 +664,10 @@ export async function managePanel(
   block(top, 'hint', '/').setAttribute('aria-hidden', 'true');
   top.appendChild(decorate(heading, 'heading'));
   const meta = block(top, 'meta');
-  const reloadButton = action(top, '刷新', () => void reload(), 'quiet');
+  let gapBefore=0;
+  const gapPrevious:number[]=[];
+  const resetPage=()=>{gapBefore=0;gapPrevious.length=0;};
+  const reloadButton = action(top, '刷新', () => {if (!busy) {resetPage();void reload();}}, 'quiet');
   reloadButton.classList.add('pb-reload');
   const close = decorate(ui.done, 'quiet');
   close.classList.add('pb-close');
@@ -706,6 +732,8 @@ export async function managePanel(
       const tabs = block(body, 'nav');
       const addTab = (id: string, label: string, count?: number) => {
         const control = action(tabs, label, () => {
+          if (busy || !ok()) return;
+          resetPage();
           tab = id;
           void reload();
         }, 'tab');
@@ -714,9 +742,83 @@ export async function managePanel(
       };
       addTab('pending', '待审批', all.filter((d: any) => d.status === 'pending').length);
       addTab('approved', '已授权', all.filter((d: any) => d.status === 'approved').length);
+      if (loadGaps && transport.session?.gapCheck) addTab('gaps','未上传');
+      else if (tab==='gaps') tab='approved';
       if (list.policy) addTab('policy', '群组同步设置');
       if (releases && stableVersion(h.pluginVersion)) addTab('clients','版本要求');
       const content = block(body, 'content');
+      if (tab==='gaps' && loadGaps) {
+        const intro=block(content,'gap-intro');
+        const head=block(intro,'gap-info');
+        const status=block(head,'gap-total','正在核对附件…');
+        status.setAttribute('role','status');
+        const note=block(head,'hint','正在比对已同步的群组附件和云端发布记录。');
+        const livePage=()=>ok() && current===version && content.isConnected && tab==='gaps';
+        let page;
+        try {page=await loadGaps(gapBefore,livePage);}
+        catch (e) {
+          if (!livePage()) return;
+          status.textContent='核对尚未完成';
+          note.textContent='请在 Zotero 同步完成后点「刷新」。';
+          ui.warn(describeError(e instanceof GateError ? e.code : 'gap_scan'));
+          return;
+        }
+        if (!livePage()) return;
+        const partial=page.next>0 || gapPrevious.length>0;
+        status.textContent=page.items.length ?
+          (partial?'本页 ':'')+page.items.length+' 份未上传' :
+          page.unavailable ? '部分附件待核实' :
+          partial ? '本页未发现缺件' : page.checked ? '全部已发布' : '暂无已同步的附件';
+        note.textContent='已核对 '+page.checked+' 份'+(partial?'（本页）':'')+
+          (page.unavailable?' · '+page.unavailable+' 份需同步后再核对':'')+' · 按附件编号区分同名文件';
+        for (const gap of page.items) {
+          const card=block(content,'gap');
+          const type=gap.mimeType==='text/html'?'快照':gap.mimeType.split('/')[1].toUpperCase();
+          const top=block(card,'gap-meta');
+          block(top,'gap-type',type);
+          block(top,'id','附件 '+gap.key);
+          if (gap.added) {
+            const stamp=block(top,'gap-date','添加于 '+date(gap.added,Date.now()));
+            stamp.title=new Date(gap.added).toLocaleString();
+          }
+          block(card,'gap-title',gap.title);
+          block(card,'gap-file',gap.filename);
+          let person=gap.name || '';
+          if (gap.creator && !person) {
+            try {person=h.Zotero.Users.getName(Number(gap.creator)) || '';} catch { /* Use ID. */ }
+          }
+          const bottom=block(card,'gap-bottom');
+          const info=block(bottom,'gap-info');
+          block(info,'gap-by',gap.creator ? '添加者　'+(person?person+' · ':'')+'Zotero ID '+gap.creator : '添加者未记录');
+          block(info,'gap-reason',gap.reason);
+          if (win.ZoteroPane?.selectItem) {
+            const locate=action(bottom,'定位附件',()=>{
+              if (busy || !livePage()) return;
+              const item=h.Zotero.Items.get(gap.id);
+              if (!item || item.key!==gap.key || item.deleted || item.parentItem?.deleted ||
+                  item.libraryID!==h.Zotero.Groups.getLibraryIDFromGroupID(Number(list.groupId))) {
+                ui.warn('条目已变化，请刷新后重试。');return;
+              }
+              ui.close();
+              void Promise.resolve(win.ZoteroPane.selectItem(item.id)).catch(()=>{});
+            },'gap-locate');
+            locate.setAttribute('aria-label','定位附件 '+gap.key);
+          }
+        }
+        if (partial) {
+          const pages=block(content,'gap-pages');
+          if (gapPrevious.length) action(pages,'上一页',()=>{
+            if (!busy && livePage()) {gapBefore=gapPrevious.pop()!;void reload();}
+          },'quiet');
+          if (page.next) action(pages,'下一页',()=>{
+            if (!busy && livePage()) {gapPrevious.push(gapBefore);gapBefore=page.next;void reload();}
+          },'gap-locate');
+        }
+        block(content,'note','范围为本机已同步、受支持且未删除的群组附件。'+
+          '添加者在保存原件的电脑上用 0.20.0 或新版同步后，符合条件的附件会自动补传。'+
+          '也可选中原件，点击「工具 → PaperBridge → 发布所选附件…」。');
+        return;
+      }
       if (tab==='clients') {
         if (!releases || !stableVersion(h.pluginVersion)) throw new GateError('invalid_client_policy');
         const meVersion=h.pluginVersion;

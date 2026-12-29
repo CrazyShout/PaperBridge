@@ -149,6 +149,8 @@ export function validateState(state: State, config: Config, p: Host['PathUtils']
       (task.auto!==undefined && (!config.daily || task.kind!=='upload' || !isRecord(task.auto) ||
         (task.auto.generation!=='pending' && !validGeneration(task.auto.generation)) ||
         !Number.isSafeInteger(task.auto.observedAt) || task.auto.observedAt<=0 || typeof task.auto.retry!=='boolean')) ||
+      (task.repairVersion!==undefined && (!task.auto || !task.singleOnly || task.pack!==undefined ||
+        !Number.isSafeInteger(task.repairVersion) || task.repairVersion<1)) ||
       !optionalBoolean(task.singleOnly) ||
       (task.pack !== undefined && (!task.auto || task.singleOnly || typeof task.pack !== 'string' ||
         task.pack.length > 295 || task.pack.split(',').length < 2 || task.pack.split(',').length > 8 ||

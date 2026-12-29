@@ -1,6 +1,7 @@
 import { lookup } from 'node:dns';
 import { Agent, request } from 'node:https';
 import { OfficialPool } from './official-pool.mjs';
+import { gapMetadata } from './gaps.mjs';
 import { stored } from './formats.mjs';
 import { safeFetch, fail, sha } from './common.mjs';
 const ORIGIN = 'https://api.zotero.org';
@@ -292,10 +293,10 @@ export class ZoteroAuthority {
       if (!d || !items.includes(record.key) || record.key !== d.key || seen.has(record.key))
         throw fail(503, 'invalid_metadata');
       seen.add(record.key);
-      if (
-        stored(d)
-      )
+      if (stored(d)) {
         visible.add(record.key);
+        context.gapRows?.set(record.key,gapMetadata(record));
+      }
     }
     return visible;
   }
@@ -422,6 +423,7 @@ export class ZoteroAuthority {
           version: record.version,
           parentItemKey: d.parentItem || null,
           hasOfficialFile: !!(d.md5 || d.mtime),
+          ...(context.repair ? {repair:gapMetadata(record)} : {}),
           ...(d.contentType !== 'application/pdf' ? { mimeType: d.contentType } : {}),
         };
       }
@@ -441,7 +443,9 @@ export class ZoteroAuthority {
       }
       if (context.batch?.length) {
         if (item || write || !context.fresh) throw fail(400, 'invalid_batch');
-        value.visible = await this.visible(key, group, context.batch, context);
+        const gapRows=context.gaps ? new Map() : undefined;
+        value.visible = await this.visible(key, group, context.batch, gapRows ? {...context,gapRows} : context);
+        if (gapRows) value.gaps=gapRows;
         for (const k of context.batch)
           if (!value.visible.has(k)) this.cache.delete(prefix + group + ':' + k + ':undefined');
       }

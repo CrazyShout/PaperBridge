@@ -309,7 +309,7 @@ async function startup({ rootURI, version:installedVersion }) {
             ...data,
             generation: '31204105-0101-4101-8101-321000000000',
             revision: '41100000-0101-4101-8101-321000000000',
-            enabledAt: Date.now(),
+            enabledAt: Date.now()-60000,
           };
           return membership.policy;
         }
@@ -752,13 +752,96 @@ async function startup({ rootURI, version:installedVersion }) {
         });
         check(!c.managed(other), 'skip-' + name);
       }
+      // A real Zotero transaction can omit the add notification. The lookup
+      // is synthetic, the SQL inventory, staging, old and new keys are real.
+      const aParent=new Zotero.Item('journalArticle');
+      aParent.libraryID=a.libraryID;
+      aParent.setField('title','PaperBridge fixture · same-name translation');
+      await aParent.saveTx();
+      const syncedItem=async(it,v)=>{
+        it.version=v;it.synced=true;await it.saveTx({skipSyncedUpdate:true});
+      };
+      await syncedItem(aParent,2);
+      const example=PathUtils.join(root,'translated.pdf');
+      await IOUtils.copy(PathUtils.join(root,'sample.pdf'),example);
+      const imported=async(silent=false)=>Zotero.Attachments.importFromFile({
+        file:example,title:'Translated attachment',parentItemID:aParent.id,contentType:'application/pdf',
+        saveOptions:{skipNotifier:silent},
+      });
+      const published=new Map(),sent=[];
+      const activeTask=it=>Object.values(c.state.tasks).find(t=>t.attachmentKey===it.key);
+      c.transport.metadata=async i=>{
+        const item=await z.Items.getByLibraryAndKeyAsync(a.libraryID,i.attachmentKey);
+        return {key:item.key,version:item.version,parentItemKey:aParent.key,hasOfficialFile:false};
+      };
+      c.transport.publish=async(i,snapshot,m,op,checkBefore,gen,revision)=>{
+        checkBefore();
+        if(gen!==membership.policy.generation || m.parentItemKey!==aParent.key ||
+            await IOUtils.computeHexDigest(snapshot,'sha256')!==m.sha256) throw Error('repair-staging');
+        published.set(i.attachmentKey,m);sent.push({key:i.attachmentKey,revision});return m;
+      };
+      const firstFile=await imported();
+      await syncedItem(firstFile,3);
+      await c.runQueue();
+      check(activeTask(firstFile)?.state==='ready' && published.has(firstFile.key),'initial-pdf-uploaded');
+      firstFile.deleted=true;await firstFile.saveTx();
+      const nextBytes=await IOUtils.read(PathUtils.join(root,'sample.pdf'));
+      await IOUtils.write(example,new win.Uint8Array([...nextBytes,10,37,50,10]));
+      const replacement=await imported(true);
+      await syncedItem(replacement,5);
+      check(firstFile.key!==replacement.key && PathUtils.filename(firstFile.getFilePath())===PathUtils.filename(replacement.getFilePath()) &&
+        !activeTask(replacement),'missed-add-same-name');
+      const comparisons=[];
+      const service=c.transport;
+      service.session.gapCheck=true;
+      service.gaps=async(group,keys,purpose)=>{
+        if(group!=='999000001'||keys.includes(firstFile.key)||!keys.includes(replacement.key))throw Error('candidate-set');
+        comparisons.push(purpose);
+        return {generation:membership.policy.generation,examined:keys.length,unavailable:0,
+          items:[{key:replacement.key,version:5,creator:String(user),name:'Add User',added:Date.now()-1000,
+            parent:aParent.key,mimeType:'application/pdf',official:false}]};
+      };
+      const manageOriginal=service.manage;
+      service.manage=async data=>{
+        if(data.action!=='list')throw Error('read-only');
+        return {role:'admin',items:[],groupId:membership.groupId,policy:membership.policy,clientPolicies:versions};
+      };
+      membership.role='admin';
+      c.refreshStatus();
+      check(!find('manage').hidden,'admin-access-restored');
+      find('manage').dispatchEvent(new win.Event('command'));
+      await waitUntil(()=>find('panel') && button('未上传'));
+      check(!!find('panel') && !!button('未上传'),'admin-can-inspect-gaps');
+      button('未上传').click();
+      await waitUntil(()=>find('panel')?.querySelector('.pb-gap'));
+      check(panelText().includes('Add User') && panelText().includes('Zotero ID '+user) &&
+        panelText().includes('translated.pdf') && panelText().includes(replacement.key) &&
+        !panelText().includes(firstFile.key) && !!button('定位附件') && !activeTask(replacement),'gap-creator-and-filename');
+      await inspectLayout('unpublished');
+      find('panel').querySelector('.pb-close').click();
+      membership.role='member';service.manage=manageOriginal;
+      c.refreshStatus();
+      check(find('manage').hidden && sent.length===1 && comparisons.join()==='admin','gap-view-no-write');
+      c.scheduleRepair();await c.runQueue();
+      check(sent.length===2 && sent[1].revision===5 && sent[1].key===replacement.key &&
+        activeTask(replacement)?.state==='ready' && !activeTask(replacement).repairVersion,'automatic-repair');
+      check(published.get(replacement.key).sha256!==published.get(firstFile.key).sha256 &&
+        await IOUtils.computeHexDigest(replacement.getFilePath(),'sha256')===published.get(replacement.key).sha256,
+        'no-deleted-sibling-reuse');
+      c.scheduleRepair();await c.runQueue();
+      check(sent.length===2 && comparisons.join()==='admin,repair','no-duplicate-repair');
+      membership.role='admin';
+      const clean=await c.unpublished(0,()=>true);
+      check(!clean.items.length && clean.checked===4 && !clean.unavailable,'resolved-gap-disappears');
+      membership.role='member';
+      service.session.gapCheck=false;
       const target = await Zotero.Attachments.importFromFile({
         file: PathUtils.join(root, 'sample.pdf'),
         libraryID: pp,
         contentType: 'application/pdf',
       });
       check(!c.managed(target), 'skip-personal-pdf');
-      check(Object.keys(c.state.tasks).length === 3, 'no-extra-uploads');
+      check(Object.keys(c.state.tasks).length === 5, 'no-extra-uploads');
       const duplicate = await Zotero.DB.executeTransaction(async () =>
         Zotero.Attachments.copyAttachmentToLibrary(target, a.libraryID),
       );

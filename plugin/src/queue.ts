@@ -8,10 +8,11 @@ export type Task = {
   snapshot?: string;
   pack?: string;
   singleOnly?: boolean;
+  repairVersion?: number;
   kind?: 'upload' | 'download';
   groupId?: string;
   attachmentKey?: string;
-  // Only post-commit local add events in a daily profile can set this field.
+  // A committed local add or a checked repair of the creator's own attachment.
   auto?: { generation: string; observedAt: number; retry: boolean };
   attempts?: number;
   nextAttemptAt?: number;
@@ -50,6 +51,7 @@ export function ready(task: Task) {
   task.state = 'ready';
   delete task.pack;
   delete task.singleOnly;
+  delete task.repairVersion;
   task.attempts = 0;
   delete task.error;
   delete task.nextAttemptAt;

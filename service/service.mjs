@@ -4,8 +4,9 @@ import { deviceUsage, flushUsage } from './usage.mjs';
 import { fetchEntry, parsePack, publishPack } from './pack.mjs';
 import { sessionUpdate } from './update-health.mjs';
 import { clientPolicy, deviceRule, observeVersion } from './client-policy.mjs';
-import { authorizePolicy } from './policy.mjs';
-import { membershipHandler, sessionMembership } from './membership.mjs';
+import { authorizePolicy, groupPolicy } from './policy.mjs';
+import { checkGaps, authorizeRepair } from './gaps.mjs';
+import { membershipHandler, roleFor, sessionMembership } from './membership.mjs';
 import { formats, leaf, validPrefix } from './formats.mjs';
 import http from 'node:http';
 import { scheduleSponsor } from './sponsor.mjs';
@@ -259,6 +260,7 @@ export async function startService(config, injected = {}) {
     budget.availableNow() >= 28 * 1048576;
   let activations = 0,
     feeds = 0,
+    comparing = false,
     downloads = 0,
     queuedWrites = 0;
   let serial = Promise.resolve(),
@@ -524,7 +526,7 @@ export async function startService(config, injected = {}) {
         const membershipInfo = sessionMembership(store,config,live);
         usage?.connected();
         json({
-          ...(membershipInfo ? { deviceStats: 1, activityFeed: 1, clientPolicy:sessionUpdate(
+          ...(membershipInfo ? { deviceStats: 1, activityFeed: 1, gapCheck: 1, clientPolicy:sessionUpdate(
             store.db,live.owner,version,req.headers['x-paperbridge-update'],clientPolicy(store.db,config,version),res) } : {}),
           ...(membershipInfo ? {membership: membershipInfo} : {}),
           schemaVersion: 1,
@@ -542,6 +544,26 @@ export async function startService(config, injected = {}) {
           previousTokenSha256: store.previousHash(session.owner),
           maxBytes: config.maxBytes ?? 67108864,
         });
+        return;
+      }
+      const gaps=/^\/v1\/groups\/([1-9][0-9]{0,14})\/gaps$/.exec(req.url);
+      if (gaps) {
+        // One small comparison at a time, no file reads and no waiting list.
+        if (comparing || feeds>=2 || (budget && budget.level>=2))
+          throw Object.assign(fail(503,'service_busy'),{retryAfter:5});
+        const role=roleFor(store,config,session);
+        const check=()=>{
+          compatible();
+          const live=store.session(token);
+          if (live.owner!==session.owner || live.userId!==session.userId || live.key!==session.key ||
+              !live.write || !role || roleFor(store,config,live)!==role)
+            throw fail(403,'permission_denied');
+        };
+        comparing=true;
+        feeds++;
+        linkScan?.abort();
+        try {json(await checkGaps(req,gaps[1],{config,store,session,role,check,authority}));}
+        finally {feeds--;comparing=false;}
         return;
       }
       const packed = /^\/v1\/groups\/([1-9][0-9]{0,14})\/packs$/.exec(req.url);
@@ -696,10 +718,13 @@ export async function startService(config, injected = {}) {
           ...subject,
           ...(write ? writeContext : readContext),
           ...options,
+          ...(write && req.headers['x-paperbridge-repair']!==undefined ? {repair:true} : {}),
         });
         checkSession(write);
         if (current.userId !== session.userId) throw fail(403, 'identity_changed');
         if (write && current.write !== true) throw fail(403, 'permission_denied');
+        if (write && req.headers['x-paperbridge-repair']!==undefined)
+          authorizeRepair(req,session,groupPolicy(store.db,config),current.metadata);
         if (options.includeMetadata) {
           const m = current.metadata;
           if (

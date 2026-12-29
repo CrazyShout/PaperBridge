@@ -55,3 +55,9 @@ Use only a private, verified per-attachment pin file. Membership of the cloud fo
 Use a private channel to the operator or maintainer. Include the PaperBridge version, platform, Zotero version and BuildID, the affected operation, expected result and a minimal reproduction using synthetic files. Exclude personal names, group IDs, paths, bearer tokens, keys, authorization pages, signed links, databases and attachment content. If an upstream key may have leaked, revoke it in the appropriate account, stop affected grants and check access history. See [recovery](docs/operations.md).
 
 Do not post sensitive material to a public issue. An independently verified security review and authenticated production rollout are still pending.
+
+## Attachment comparison
+
+A managed desktop can submit a bounded set of attachment keys over its existing authenticated connection. Disable request-body logging. The service looks up missing records via the enrolled Zotero authority and requires live, writable membership. Administrator responses may include the Zotero creator ID, display name or username and date added. The desktop displays titles and filenames from its group library. Treat exported screenshots as group data. No per-device reading list or durable missing-file inventory is introduced.
+
+Automatic repair requires an eligible local original and matching creator, current mode, record identity and version. A missing original needs the holder's help. Existing publication rights also permit manual uploads. Use a read-only role or revoke access when a member must lose write permission.

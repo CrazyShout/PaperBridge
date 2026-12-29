@@ -117,7 +117,7 @@ export function classify(code: string): TaskState {
     return 'conflict';
   if (
     [
-      'policy_changed', 'policy_size', 'invalid_policy', 'auto_missing', 'auto_no_permission',
+      'repair_changed', 'policy_changed', 'policy_size', 'invalid_policy', 'auto_missing', 'auto_no_permission',
       'pdf_over_limit',
       'invalid_size',
       'unsafe_filename',

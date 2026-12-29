@@ -110,3 +110,11 @@ Metadata-only moves preserve published identity. The parent recorded at publicat
 - [Service](../service/service.mjs) orchestrates [Zotero authorization](../service/zotero.mjs), [OpenList](../service/openlist.mjs) and [SQLite](../service/store.mjs). [Health checks](../service/status.mjs), [reference integrity](../service/integrity.mjs) and [backup](../service/backup.mjs) are separate operator paths.
 
 The writer is deliberately single-process. The queue persists full JSON snapshots. Reading large objects still requires bounded memory on the host. No throughput or high-availability guarantee is made.
+
+## Recovery when the add event was missed
+
+On a managed daily profile, a separate reconciliation pass reads synchronized stored attachments in descending local ID order, 128 rows at a time. A completed pass is due again after 15 minutes. Startup, sync completion, policy changes and resuming transfers can request a fresh pass. Automatic checks ignore existing publication hints, received files, conflicts and existing tasks, including downloads and deliberate cancellations. Queries stay inside the bound library. The plugin does not walk the filesystem.
+
+The writer checks the remote record for the creator, time, storage metadata, type, version and parent. The client also verifies the exact managed path before queuing at most two uploads per pass. Repairs use the existing durable queue and single-file writer. A fresh authorization and version check guards the final commit. SHA-256 verification binds each publication to the bytes staged under its own key. Normal small-file batches retain their existing path.
+
+The management view starts with a live permission check. It shows confirmed gaps in the synchronized local inventory, without inferring a creator from parent metadata or upload history. Rows whose metadata could not be reconciled are reported separately. The server stores no inventory snapshot or reading log.

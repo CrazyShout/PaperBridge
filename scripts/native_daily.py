@@ -52,11 +52,14 @@ def run(executable, root):
                 "owner-rejects-corrupt-xpi", "owner-schedules-version", "owner-rollback-without-github",
                 "directory-number-collapsed", "directory-expanded", "directory-toggle-local",
                 "directory-current-independent", "alignment-directory-multiple",
+                "initial-pdf-uploaded", "missed-add-same-name", "admin-access-restored", "admin-can-inspect-gaps", "gap-creator-and-filename",
+                "alignment-unpublished", "gap-view-no-write", "automatic-repair", "no-deleted-sibling-reuse",
+                "no-duplicate-repair", "resolved-gap-disappears",
                 "update-check-and-failure", "update-privacy", "update-old-fallback", "alignment-update-status",
                 "reminder-cancel", "reminder-rejects-unverified-package", "reminder-one-device-only",
                 "directory-refresh-by-device", "independent-details-and-roles", "details-no-write",
                 "release-requirement", "optional-no-forced-dialog", "earlier-wrapper-restored"}
-    if (report.get("result") != "pass" or len(report.get("checks", [])) < 126 or
+    if (report.get("result") != "pass" or len(report.get("checks", [])) < 137 or
             not expected.issubset(report["checks"])):
         raise RuntimeError("Incomplete native checks")
 

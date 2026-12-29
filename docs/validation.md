@@ -1,6 +1,16 @@
 # Verification scope
 
-Versions 0.12 through 0.19 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
+Versions 0.12 through 0.20 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
+
+## Missing uploads in 0.20.0
+
+1. Use two distinct writable accounts on the supported native desktops in a disposable group. Keep the live provider separate from production. Save the starting policy and verify the old ledger.
+2. Upload one test PDF, trash the attachment and import different bytes with the same filename and a new key. Suppress only the new add notification in the fixture. Sync metadata. Confirm the prior client leaves no upload task after a restart.
+3. Verify the administrator sees the new key, filename and actual adding account. The deleted key must stay out of the list. Open the unavailable attachment on the other device and confirm the task is a download.
+4. Start the new client where the original exists. Interrupt one request before sending, allow retry and check a single committed publication with the new SHA-256. Verify the waiting receiver obtains that hash and the missing row clears. Repeat with the roles of sender and receiver reversed.
+5. Exercise overlapping comparisons, check throttling and memory, and download existing originals on both devices. Restore the prior test mode and move only the sample items to the trash. The immutable test publications remain in test storage.
+
+This exercise reproduces a missed local event. It cannot identify why a particular third-party tool missed an event or recover an original that is absent from all accessible devices.
 
 ## Update checks in 0.19.2
 

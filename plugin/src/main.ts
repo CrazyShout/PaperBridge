@@ -1,3 +1,4 @@
+import { canRepair, eligibleLocal, gapLimit, localPage, matchesGap, type GapList, type LocalAttachment } from './gaps.ts';
 import { groupChoices, packagedProfile, receiptDelay, type GroupSource } from './join.ts';
 import { includesType, policyModes } from './policy.ts';
 import { Application, names, storeReceipt, exportServer } from './applications.ts';
@@ -122,6 +123,7 @@ export class Controller {
         if(!this.running||!this.sameAccount())return;
         if(member && (this.state.lastPolicy?.revision!==member.policy?.revision || this.state.lastWrite!==write)){
           this.state.lastPolicy=member.policy;
+          this.scheduleRepair();
           this.state.lastWrite=write;
           void this.save().catch(()=>{this.queueError='queue_failed'});
           this.wakeQueue(250);
@@ -258,6 +260,7 @@ export class Controller {
           if (type === 'sync') {
             if (event !== 'finish' || !this.config.daily || !this.sameAccount() ||
                 this.state.paused || this.state.isolationFault) return;
+            this.scheduleRepair();
             let waiting = false;
             for (const t of this.activeTasks()) {
               if (t.auto && t.kind === 'upload' && t.state === 'waiting_metadata' &&
@@ -361,6 +364,10 @@ export class Controller {
     auto.generation=policy.generation;
     auto.retry=policy.retry;
     if(!item.synced || !item.version)throw new GateError('waiting_metadata');
+    if (task.repairVersion!==undefined && (!this.transport.session?.gapCheck ||
+        task.repairVersion!==item.version || task.parentItemKey!==(item.parentItem?.key || null) ||
+        item.attachmentSyncedHash || (item.createdByUserID && String(item.createdByUserID)!==this.userId())))
+      throw new GateError('repair_changed');
     if(!item.getFilePath() || !(await this.h.IOUtils.exists(item.getFilePath())))throw new GateError('auto_missing');
   }
   private notifyIsolationFault() {
@@ -678,7 +685,7 @@ export class Controller {
         key = identityKey(i);
       let task = this.state.tasks[key];
       if(queued && (task!==queued || !automatic(queued)))throw new GateError('task_cancelled');
-      if(!queued && task) { delete task.auto; delete task.pack; }
+      if(!queued && task) { delete task.auto; delete task.pack; delete task.repairVersion; }
       if (task?.state === 'cancelled') throw new GateError('task_cancelled');
       if (this.state.conflicts[key]) throw new GateError('local_content_changed');
       if (!task)
@@ -761,6 +768,8 @@ export class Controller {
         if (this.config.daily && (upstreamType ?? 'application/pdf') !== mimeType)
           throw new GateError('invalid_metadata');
         const hasLegacyFile = item.attachmentSyncedHash || metadata.hasOfficialFile;
+        if (task.repairVersion!==undefined && (hasLegacyFile || task.repairVersion!==metadata.version ||
+            item.version!==task.repairVersion)) throw new GateError('repair_changed');
         const baseline =
           this.config.standardHashes[i.groupId + '/' + item.key] ??
           (this.config.groupIds.length === 1 ? this.config.standardHashes[item.key] : undefined);
@@ -799,9 +808,12 @@ export class Controller {
           assertBinding(task, this.userId(), this.config.profileId);
           if (parentAtStart !== (item.parentItem?.key || null)) throw new GateError('parent_changed');
           if (!item.synced || !item.version) throw new GateError('waiting_metadata');
+          if (task.repairVersion!==undefined && (item.attachmentSyncedHash ||
+              task.repairVersion!==item.version || task.parentItemKey!==parentAtStart))
+            throw new GateError('repair_changed');
         };
         beforeSend();
-        const published = await this.transport.publish(i, snapshot, manifest, task.operationId, beforeSend, task.auto?.generation);
+        const published = await this.transport.publish(i, snapshot, manifest, task.operationId, beforeSend, task.auto?.generation, task.repairVersion);
         if (published.mimeType!==mimeType || !sameContent(manifest, published) || published.parentItemKey !== parentAtStart)
           throw new GateError('content_conflict');
         this.writable(item);
@@ -849,7 +861,7 @@ export class Controller {
     task.kind = kind;
     // A later failed read can reuse the row of an already published upload.
     // Keep the retry a download across restarts and policy changes.
-    if (kind==='download') { delete task.auto; delete task.pack; }
+    if (kind==='download') { delete task.auto; delete task.pack; delete task.repairVersion; }
     return task;
   }
   private wakeQueue(delay = 1000) {
@@ -888,6 +900,8 @@ export class Controller {
     let delay = Math.max(1000, Math.min(120000, this.lastReconcile + 120000 - now));
     if (this.state.paused || this.state.isolationFault) return this.needsUpdate() ? 120000 : delay;
     if (this.needsUpdate()) return Math.max(1000,Math.min(300000,this.indexAt - now));
+    if (this.config.daily && this.transport instanceof Transport && this.transport.session?.gapCheck && this.repairAt)
+      delay=Math.min(delay,Math.max(1000,this.repairAt-now));
     if (this.indexAt) delay = Math.min(delay, Math.max(1000, this.indexAt - now));
     for (const [key, task] of Object.entries(this.state.tasks)) {
       if (!automatic(task) || !currentTask(key, task, this.config, this.state.userId)) continue;
@@ -1068,6 +1082,168 @@ export class Controller {
       this.indexAt = Date.now() + Math.max(this.needsUpdate() ? 300000 : 30000, e?.retryAfterMs || 0);
     }
   }
+  // Repair is deliberately separate from the event path. A skipped local
+  // notification or a restart must not make an incoming sync an upload.
+  private repairBefore=0;
+  private repairAt=0;
+  private repairEpoch=0;
+  private repairInfo='';
+  private scheduleRepair() {
+    this.repairEpoch++;
+    this.repairBefore=0;
+    this.repairAt=0;
+    this.wakeQueue(1200);
+  }
+  private known(groupId:string,attachmentKey:string) {
+    const id=identityKey({storageNamespace:this.config.storageNamespace,groupId,attachmentKey});
+    return !!(this.state.manifests[id] || this.state.hints?.[id]);
+  }
+  private repairAllowed(row:LocalAttachment,group:string) {
+    const id=identityKey({storageNamespace:this.config.storageNamespace,groupId:group,attachmentKey:row.key});
+    return !this.known(group,row.key) && !this.state.tasks[id] &&
+      !this.state.received?.[id] && !this.state.conflicts[id];
+  }
+  private async repairMissing() {
+    const transport=this.transport;
+    if (!this.config.daily || !(transport instanceof Transport) || !transport.session?.gapCheck ||
+        !this.h.Zotero.DB?.queryAsync || Date.now()<this.repairAt) return;
+    const m=this.membership(),policy=m?.policy,group=this.config.groupIds[0];
+    const user=this.userId(),epoch=this.repairEpoch;
+    const library=this.h.Zotero.Groups.getLibraryIDFromGroupID(Number(group));
+    const now=Date.now();
+    this.repairAt=now+60000;
+    if (!policy || policy.mode==='manual' || !policy.enabledAt || m?.role==='reader' ||
+        !transport.session.groups[0]?.write || m?.groupId!==group || !this.scopedLibrary(library)) return;
+    const {deviceId,role}=m, {revision}=policy;
+    const live=()=>this.running && !this.queueClosing && !this.state.paused && !this.state.isolationFault &&
+      !this.restartRequired && !this.needsUpdate() && this.sameAccount() && this.scopedLibrary(library) &&
+      epoch===this.repairEpoch && this.membership()?.deviceId===deviceId && this.membership()?.role===role &&
+      this.membership()?.policy?.revision===revision && !!transport.session?.groups[0]?.write;
+    const busy=()=>this.opening.size>0 || this.transfers.busy || this.h.Zotero.Sync.Runner?.syncInProgress;
+    if (!live() || busy()) {this.repairAt=now+8000;return;}
+    try {
+      const rows=await localPage(this.h,library,this.repairBefore,{userId:user,since:policy.enabledAt});
+      if (!live()) return;
+      const candidates=rows.filter(r=>eligibleLocal(r,policy,user) && this.repairAllowed(r,group));
+      let next=rows.length===gapLimit ? rows.at(-1)!.id : 0;
+      let queued=0;
+      if (candidates.length) {
+        const answer=await transport.gaps(group,candidates.map(r=>r.key),'repair');
+        if (!live() || policy.generation!==answer.generation) return;
+        if (answer.examined<candidates.length) next=candidates[answer.examined-1].id;
+        for (const gap of answer.items) {
+          const row=candidates.find(r=>r.key===gap.key);
+          if (!row || !canRepair(row,gap,policy,user) || !this.repairAllowed(row,group)) continue;
+          if (!live()) break;
+          if (busy()) { next=row.id+1; break; }
+          const item=await this.h.Zotero.Items.getByLibraryAndKeyAsync(library,row.key);
+          if (!item || item.id!==row.id || item.libraryID!==library || item.key!==row.key) continue;
+          if (item.parentItemID) await this.h.Zotero.Items.getAsync(item.parentItemID);
+          const valid=()=>this.managed(item) && item.synced && item.version===gap.version &&
+            (item.parentItem?.key || null)===gap.parent && !item.deleted && !item.parentItem?.deleted &&
+            (!item.createdByUserID || String(item.createdByUserID)===user) &&
+            !item.attachmentSyncedHash && item.library.editable && item.library.filesEditable &&
+            attachmentType(item)===row.mimeType && this.repairAllowed(row,group);
+          if (!valid()) continue;
+          // Check the exact Zotero storage leaf. Never search by name or use
+          // a sibling download, translation cache or a deleted file.
+          try {
+            const path=await this.files.attachmentPath(item);
+            if (!await this.h.IOUtils.exists(path)) continue;
+            const stat=await this.h.IOUtils.stat(path);
+            if (stat.type!=='regular' || stat.size<8 || item.getFilePath()!==path) continue;
+          } catch { continue; }
+          if (!live() || !valid()) continue;
+          const task=this.taskFor(item,'upload');
+          task.repairVersion=gap.version;
+          task.singleOnly=true;
+          task.auto={generation:policy.generation,observedAt:Date.now(),retry:policy.retry};
+          task.parentItemKey=gap.parent;
+          task.error='waiting_metadata';
+          // Persist before any publication and keep normal upload backpressure.
+          await this.save();
+          if (++queued===2) {next=row.id;break;}
+        }
+      }
+      if (!live()) return;
+      this.repairBefore=next;
+      this.repairAt=Date.now()+(next ? 3500 : 15*60000);
+      this.repairInfo=queued ? '已为 '+queued+' 份缺失附件建立补传任务' :
+        next ? '正在分批核对附件' : '本机查漏完成';
+    } catch (e:any) {
+      if (live()) {
+        this.repairInfo='本机查漏稍后重试';
+        this.repairAt=Date.now()+Math.max(30000,e?.retryAfterMs || 0);
+      }
+    }
+  }
+
+  // Read-only manager view. The device must complete a successful live
+  // management check even when every local key already has a known manifest.
+  async unpublished(before:number,open:()=>boolean):Promise<GapList> {
+    const transport=this.transport, z=this.h.Zotero, group=this.config.groupIds[0];
+    if (!(transport instanceof Transport) || !this.config.daily || !transport.session?.gapCheck)
+      throw new GateError('gap_unsupported');
+    const library=z.Groups.getLibraryIDFromGroupID(Number(group)),member=this.membership();
+    const device=member?.deviceId,role=member?.role;
+    const check=()=>{
+      const current=this.membership();
+      if (!open() || !this.running || this.restartRequired || this.state.isolationFault ||
+          !this.scopedLibrary(library) || !this.sameAccount() || !member || !current ||
+          current.groupId!==group || current.deviceId!==device || current.role!==role ||
+          !['admin','owner'].includes(current.role) || !transport.session?.groups[0]?.write)
+        throw new GateError('permission_denied');
+    };
+    check();
+    const result:GapList={items:[],checked:0,unavailable:0,next:before};
+    for(let page=0;page<16;page++) {
+      const rows=await localPage(this.h,library,result.next);
+      check();
+      if (!rows.length) {result.next=0;break;}
+      const candidates=rows.filter(row=>!this.known(group,row.key));
+      result.next=rows.length===gapLimit ? rows.at(-1)!.id : 0;
+      let checked=rows.length;
+      if (candidates.length) {
+        const answer=await transport.gaps(group,candidates.map(r=>r.key),'admin');
+        check();
+        result.unavailable+=answer.unavailable;
+        if (answer.examined<candidates.length) {
+          result.next=candidates[answer.examined-1].id;
+          checked=rows.findIndex(r=>r.id===result.next)+1;
+        }
+        for (const gap of answer.items) {
+          const row=candidates.find(r=>r.key===gap.key);
+          if (!row || !matchesGap(row,gap)) {result.unavailable++;continue;}
+          const item=await z.Items.getByLibraryAndKeyAsync(library,row.key);
+          check();
+          if (!item || item.libraryID!==library || item.id!==row.id || item.key!==row.key) {
+            result.unavailable++;continue;
+          }
+          if (item.parentItemID) await z.Items.getAsync(item.parentItemID);
+          check();
+          if (item.deleted || item.parentItem?.deleted || !this.managed(item) || this.known(group,row.key)) continue;
+          if (!item.synced || item.version!==gap.version || (item.parentItem?.key || null)!==gap.parent) {
+            result.unavailable++;continue;
+          }
+          const title=item.parentItem?.getField?.('title') || item.getField?.('title') || '未命名文献';
+          const filename=item.attachmentFilename || item.getField?.('title') || gap.key;
+          const policy=this.membership()?.policy;
+          const reason=gap.official || row.official ? '已有 Zotero 文件记录，请先核验原件' :
+            !gap.creator || !gap.added ? '资料不完整，请核对原件' :
+            !policy || !includesType(policy,gap.mimeType) || gap.added<policy.enabledAt ?
+              '不在自动补传范围，可由原件持有人手动发布' :
+            '等待添加者在原设备上同步';
+          result.items.push({...gap,id:item.id,title,filename,reason});
+        }
+      }
+      result.checked+=checked;
+      if (!result.next || result.items.length) break;
+    }
+    check();
+    return result;
+  }
+
+
   private async packReady(tasks: Task[]) {
     const transport = this.transport;
     if (!this.config.daily || !(transport instanceof Transport) || !transport.session?.smallPacks) return;
@@ -1250,6 +1426,11 @@ export class Controller {
       // Only dispatch tasks due at the beginning of this pass. New arrivals
       // and elapsed deadlines join the next batch instead of leaking into
       // the slower single-file loop while an earlier pack is in flight.
+      if (!this.activeTasks().some(t=>t.kind==='upload' && due(t,this.userId(),this.config.profileId))) {
+        await this.repairMissing();
+        if (!this.running || this.restartRequired || !this.sameAccount() || this.state.paused ||
+            this.state.isolationFault || this.needsUpdate()) return;
+      }
       const passStart = Date.now();
       const work = this.activeTasks();
       await this.packReady(work);
@@ -1328,6 +1509,7 @@ export class Controller {
           delete task.error;
         }
       this.markDirty();
+      if (this.config.daily) this.scheduleRepair();
       await this.save();
     });
     this.wakeQueue(0);
@@ -1335,7 +1517,7 @@ export class Controller {
   async togglePaused() {
     this.state.paused = !this.state.paused;
     await this.save();
-    if (!this.state.paused) this.wakeQueue(0);
+    if (!this.state.paused) {if (this.config.daily) this.scheduleRepair();this.wakeQueue(0);}
   }
   async cancelTask(item: any) {
     await this.exclusive(async () => {
@@ -1421,6 +1603,7 @@ export class Controller {
     if(member)lines.push('设备身份 · '+names[member.role]+(member.pending!==undefined?' · 待审批 '+member.pending:''));
     if (notice) lines.push(noticeText(notice));
     if (accountOk && this.indexMessage) lines.push(this.indexMessage);
+    if (accountOk && this.repairInfo) lines.push('查漏补传 · '+this.repairInfo);
     if (accountOk && this.transport instanceof Transport && this.transport.lastServerTiming)
       lines.push('中转耗时 ' + this.transport.lastServerTiming.replace('admit;dur=', '准入 ').replace(', storage;dur=', ' ms · 云端 ').replace(', recheck;dur=', ' ms · 复核 ') + ' ms');
     if (accountOk && this.transport instanceof Transport && this.transport.lastCache)
@@ -1873,7 +2056,7 @@ export class Controller {
         add('paperbridge-manage','成员管理…',async()=>{
           const live=()=>c.running&&c.sameAccount()&&['admin','owner'].includes(c.membership()?.role??'');
           if(!live())throw new GateError('permission_denied');
-          await managePanel(window,c.h,transport,live,()=>c.refreshStatus());
+          await managePanel(window,c.h,transport,live,()=>c.refreshStatus(),(before,open)=>c.unpublished(before,open));
         });
       }
       addUpdateAction(c.h, window, extra);
@@ -1963,6 +2146,7 @@ export class Controller {
         });
       } else {
         add('paperbridge-index', '检查附件索引更新', async () => {
+          if (c.config.daily) c.scheduleRepair();
           c.countAfter = 0;
           c.indexAt = 0;
           c.wakeQueue(0);

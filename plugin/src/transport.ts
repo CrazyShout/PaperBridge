@@ -6,6 +6,7 @@ import {
   type Identity,
   type Manifest,
 } from '../../shared/model.ts';
+import { checkKeys, parseGaps, type GapPurpose } from './gaps.ts';
 import { updateHeader } from './update-health.ts';
 import { parseClientPolicy, stableVersion, updateNotice, versionHeader, type UpdateNotice } from './client-version.ts';
 import { parsePolicy, type UploadPolicy } from './policy.ts';
@@ -23,6 +24,7 @@ export type Membership = {
 };
 export type PackUpload = { source: string; path: string; manifest: Manifest; version: number; operationId: string };
 export type SessionInfo = {
+  gapCheck?: boolean;
   activityFeed?: boolean;
   deviceStats?: boolean;
   smallPacks?: boolean;
@@ -41,7 +43,7 @@ export type SessionInfo = {
 const serviceErrors = new Set([
   'invalid_reminder', 'reminder_unavailable', 'reminder_cooldown',
   'invalid_client_policy', 'client_policy_changed', 'client_policy_limit',
-  'invalid_pack', 'pack_split',
+  'invalid_pack', 'pack_split', 'repair_changed', 'invalid_batch',
   'verification_mismatch', 'verification_locked', 'already_reviewed', 'application_limit', 'membership_disabled',
   'pdf_over_limit', 'policy_changed', 'policy_size', 'invalid_policy',
   'authorization_backoff',
@@ -306,6 +308,7 @@ export class Transport {
           this.session = {
             ...(member ? { membership: member } : {}),
             ...(member && s.deviceStats === 1 ? { deviceStats: true } : {}),
+            ...(member && s.gapCheck === 1 ? {gapCheck:true} : {}),
             ...(member && s.activityFeed === 1 ? { activityFeed:true } : {}),
             ...(member && s.smallPacks === 1 ? { smallPacks: true } : {}),
             publicationIndex: s.publicationIndex === 1,
@@ -400,6 +403,20 @@ export class Transport {
       });
       return {uploads, next:page.next as number|null};
     });
+  }
+  async gaps(groupId:string,keys:string[],purpose:GapPurpose) {
+    checkKeys(keys);
+    if (!this.config.daily || !this.config.groupIds.includes(groupId) || !['admin','repair'].includes(purpose))
+      throw new GateError('permission_denied');
+    await this.validateConnection();
+    const session=this.session, member=session?.membership;
+    if (!session?.gapCheck) throw new GateError('gap_unsupported');
+    if (!member || member.groupId!==groupId || !session.groups.find(g=>g.groupId===groupId)?.write ||
+        member.role==='reader' || (purpose==='admin' && !['admin','owner'].includes(member.role)))
+      throw new GateError('permission_denied');
+    const url=this.config.endpoint!.replace(/\/$/,'')+'/v1/groups/'+groupId+'/gaps';
+    return this.request(url,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({purpose,keys})},async res=>parseGaps(await this.json(res,32768),groupId,keys,purpose));
   }
   async changes(groupId: string, since: string, coverage?: string): Promise<PublicationPage | undefined> {
     const cursor = /^[a-f0-9]{24}\.(?:0|[1-9][0-9]{0,15})$/;
@@ -537,6 +554,7 @@ export class Transport {
     operationId: string,
     beforeSend?: () => void,
     autoGeneration?: string,
+    repairVersion?: number,
   ): Promise<Manifest> {
     await this.validateConnection();
     if (this.session?.groups.find((g) => g.groupId === i.groupId)?.write === false)
@@ -547,6 +565,8 @@ export class Transport {
     if(autoGeneration!==undefined && (!policy || policy.generation!==autoGeneration || policy.mode==='manual' ||
       (policy.mode==='pdf' && m.mimeType!=='application/pdf')))throw new GateError('policy_changed');
     if(policy && m.sizeBytes>policy.maxBytes)throw new GateError('policy_size');
+    if (repairVersion!==undefined && (!this.session?.gapCheck || !autoGeneration ||
+        !Number.isSafeInteger(repairVersion) || repairVersion<1)) throw new GateError('repair_changed');
     const FileCtor = this.h.Zotero.getMainWindow().File;
     const file = await FileCtor.createFromFileName(path);
     beforeSend?.();
@@ -560,6 +580,7 @@ export class Transport {
           'X-Content-SHA256': m.sha256,
           'X-Operation-ID': operationId,
           ...(autoGeneration ? { 'X-PaperBridge-Auto':autoGeneration } : {}),
+          ...(repairVersion!==undefined ? {'X-PaperBridge-Repair':String(repairVersion)} : {}),
           'X-Parent-Key': m.parentItemKey || '',
         },
       },

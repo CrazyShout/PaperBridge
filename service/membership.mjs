@@ -70,7 +70,7 @@ function matches(session, c) {
     session.groups[0] === c.membership.groupId
   );
 }
-function roleFor(store, c, session) {
+export function roleFor(store, c, session) {
   if (!matches(session, c)) return;
   if (session.owner === c.membership.adminDevice && session.userId === c.autoRenewSponsor && session.write)
     return 'owner';

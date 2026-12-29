@@ -1,5 +1,12 @@
 # PaperBridge changes
 
+## 0.20.0 · Recover missed uploads
+
+- Recheck eligible local originals on the creator’s desktop after startup, data sync and resume, with periodic background checks. Preserve queued downloads, explicit cancellations, prior publications and attachment identity.
+- Add 未上传 to member management. Authorized administrators can see each missing attachment, its Zotero creator and the time it was added, then select it in the library.
+- Bound comparison traffic and memory. Verify current permission, policy, creator and version again before committing an automatic repair. Use the existing retry and upload limits.
+- This update is optional. Upgrade the service and the desktop holding the original. Existing group settings and device grants stay in place.
+
 ## 0.19.2 · Startup update checks and device reminders
 
 - Check the public stable feed once per local day after startup. Use Zotero’s update preferences and installer, with compatibility and package verification.

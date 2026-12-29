@@ -868,3 +868,51 @@ test('only an authenticated daily session carries the small update summary',asyn
     assert(records.slice(1).every(([,v])=>v===undefined));
   }finally{a.close();b.close();await fixture.close();}
 });
+
+test('inventory posts only keys and purpose to the bound group and denies unsupported sessions locally',async()=>{
+  const seen=[];
+  const server=await listen(async(req,res)=>{
+    let body='';for await(const chunk of req)body+=chunk;
+    seen.push([req.url,req.method,req.headers['content-type'],JSON.parse(body)]);
+    res.setHeader('Content-Type','application/json');
+    res.end(JSON.stringify({groupId:'123',purpose:'repair',generation:'initial',examined:1,unavailable:0,items:[]}));
+  });
+  const t=transport(server.url);
+  try{
+    const keys=[identity.attachmentKey];
+    t.config.daily=true;
+    t.session={groups:[{groupId:'123',write:true}],membership:{groupId:'123',role:'member'}};
+    await assert.rejects(t.gaps('123',keys,'repair'),/gap_unsupported/);
+    t.session.gapCheck=true;
+    await assert.rejects(t.gaps('124',keys,'repair'),/permission_denied/);
+    await assert.rejects(t.gaps('123',keys,'admin'),/permission_denied/);
+    await assert.rejects(t.gaps('123',[...keys,...keys],'repair'),/invalid_batch/);
+    assert.equal((await t.gaps('123',keys,'repair')).examined,1);
+    assert.deepEqual(seen,[['/v1/groups/123/gaps','POST','application/json',{purpose:'repair',keys}]]);
+  }finally{t.close();await server.close();}
+});
+
+test('automatic repair binds the exact revision in a single PUT without changing normal uploads',async()=>{
+  const seen=[];
+  const server=await listen(async(req,res)=>{
+    for await(const chunk of req)void chunk;
+    seen.push([req.url,req.method,req.headers['x-paperbridge-auto'],req.headers['x-paperbridge-repair']]);
+    res.setHeader('Content-Type','application/json');
+    res.end(JSON.stringify(manifest));
+  });
+  const t=transport(server.url);
+  const generation='12341234-1234-1234-1234-123412341234';
+  const send=(revision,gen=generation)=>t.publish(identity,'sample.pdf',manifest,'aaaaaaaa-1111-2222-3333-123412341234',()=>{},gen,revision);
+  try{
+    t.config.daily=true;
+    t.session={groups:[{groupId:'123',write:true}],membership:{groupId:'123',role:'member',policy:{generation,mode:'all',maxBytes:4096}}};
+    t.h.Zotero.getMainWindow=()=>({AbortController,File:{createFromFileName:async()=>new Blob([new Uint8Array(100)])}});
+    await assert.rejects(send(19),/repair_changed/);
+    t.session.gapCheck=true;
+    await assert.rejects(send(0),/repair_changed/);
+    await assert.rejects(send(2,'stale'),/policy_changed/);
+    await send(19);
+    await send(undefined);
+    assert.deepEqual(seen,['19',undefined].map(value=>['/v1/groups/123/items/ATTACH01','PUT',generation,value]));
+  }finally{t.close();await server.close();}
+});

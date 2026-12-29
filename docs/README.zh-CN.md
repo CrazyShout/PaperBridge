@@ -1,8 +1,8 @@
-# PaperBridge 0.19.2 · 日常 Zotero 使用指南
+# PaperBridge 0.20.0 · 日常 Zotero 使用指南
 
 使用日常 Zotero 登录自己的账号，加入管理员指定的群组。插件使用当前文库的原条目、附件和批注，无需另开窗口或创建文库。
 
-[下载 PaperBridge-0.19.2.xpi](https://github.com/CrazyShout/PaperBridge/releases/download/v0.19.2/PaperBridge-0.19.2.xpi) · [GitHub 稳定版与 SHA256SUMS.txt](https://github.com/CrazyShout/PaperBridge/releases/latest)
+[下载 PaperBridge-0.20.0.xpi](https://github.com/CrazyShout/PaperBridge/releases/download/v0.20.0/PaperBridge-0.20.0.xpi) · [GitHub 稳定版与 SHA256SUMS.txt](https://github.com/CrazyShout/PaperBridge/releases/latest)
 
 本版适用于已验证的 Zotero 10.0.11（macOS 和 Windows 11 x64）。Mac 在「Zotero → 设置 → 同步」登录，Windows 在「编辑 → 设置 → 同步」登录。请保留原有文件同步设置。
 
@@ -16,6 +16,14 @@
 - 0.18.0 及更早版本无法接收此弹窗。请先通过 Zotero 插件更新或覆盖安装本页的通用版。已授权设备无需再申请。
 
 主管理员请参阅[版本要求](membership.zh-CN.md#版本要求)。该设置只控制当前群组的 PaperBridge 云端功能。每个人原来的 Zotero 自动更新偏好仍然生效。
+
+## 看到附件名却打不开
+
+1. **添加者**　在有原件的电脑上升级到 0.20.0，打开 Zotero 同步一次，保持网络连接并确认 PaperBridge 没有暂停。群组启用自动上传且服务支持查漏时，符合条件的漏传文件会重新排队。
+2. **阅读者**　等待添加者补传。已有的下载待办会继续重试，也可以稍后双击该附件。请保留原条目和附件编号，另存同名文件无法修复旧编号。
+3. **管理员**　同步后打开「工具 → PaperBridge → 成员管理… → 未上传」。核对附件编号、文件名和添加者，点「定位附件」跳到对应版本。补传后点「刷新」。[查看范围与例外](membership.zh-CN.md#查漏补传)。
+
+只有题录、外部链接、超出组内上限或原设备已丢失文件时，请先找回原件。旧版插件、手动模式或超出自动范围时，请在保留原件的电脑上选中该附件，点「工具 → PaperBridge → 发布所选附件…」。
 
 ## 看谁上传了附件
 
@@ -40,7 +48,7 @@
 ## 升级与兼容性
 
 - 已激活的 0.13 至 0.17 系列设备保留原绑定，无需重新申请。0.12.0 需手动覆盖安装一次。更新后请先运行「检查服务连接」。
-- 0.19.2 是可选更新。主窗口就绪约 5 秒后，插件从 GitHub 检查稳定版，每台设备的每个 Zotero 配置每天最多自动检查一次。手动检查不受次数限制。Zotero 原有的检查计划保持不变。
+- 0.20.0 是可选更新。主窗口就绪约 5 秒后，插件从 GitHub 检查稳定版，每台设备的每个 Zotero 配置每天最多自动检查一次。手动检查不受次数限制。Zotero 原有的检查计划保持不变。
 - 关闭 Zotero 全局插件更新会跳过启动联网检查。只关闭 PaperBridge 自动更新时仍检查可用版本，安装由你决定。开启自动更新时，插件会在空闲时通过 Zotero 安装经过核验的兼容版本。遇到正在传输文件等情况，本次只记录发现的版本。
 - 连接启用此功能的群组时，管理员可查看本设备的自动更新状态、最近一次 PaperBridge 检查的时间、结果和简短失败原因。检查时间与附件目录检查分别显示。服务器不收集错误原文、下载网址或阅读明细。
 - 从 0.12.1 起，Zotero 定期读取 GitHub 最新稳定版的更新清单。启用自动更新时，它会下载兼容的新版并校验 SHA-256。插件不会替你更改更新偏好。打开「工具 → 插件」进入 PaperBridge 详情，可单独查看允许自动更新的选项。

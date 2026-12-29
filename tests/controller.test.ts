@@ -5,6 +5,7 @@ import { constants } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
+import { validateState } from '../plugin/src/state.ts';
 import { Controller, start } from '../plugin/src/main.ts';
 import { identityKey, GateError } from '../shared/model.ts';
 
@@ -1842,4 +1843,131 @@ test('required update keeps verified local papers readable and retains the retry
     await (c as any).runQueue();
     assert.equal(job,c.state.tasks[key].operationId);
   } finally {await c.stop();}
+});
+
+async function repairDevice() {
+  const f=await newDevice(),{c,z,h,item,m}=f;
+  f.sync();
+  const clock=Math.floor(Date.now()/1000);
+  m.policy.enabledAt=clock*1000-5000;
+  const row={id:item.id,attachment:item.key,parent:null,version:1,synced:1,mime:'application/pdf',creator:10,added:clock,official:0};
+  const gap={key:item.key,parent:null,version:1,mimeType:'application/pdf',creator:'10',added:clock*1000};
+  const client=c.transport as any;
+  client.session.gapCheck=true;
+  item.createdByUserID=10;item.getField=()=> 'Same title';item.attachmentFilename='same-file.pdf';
+  z.DB={queryAsync:async (sql:string,args:any[])=>{
+    assert.match(sql,/libraryID=\?/);assert.match(sql,/deletedItems/);assert.match(sql,/LIMIT 128/);
+    assert.equal(args[0],2);return [row];
+  }};
+  h.IOUtils.stat=async (name:string)=>({type:'regular',size:(await stat(name)).size});
+  let probes=0;
+  client.gaps=async(group:string,keys:string[],purpose:string)=>{
+    assert.equal(group,'123');assert.deepEqual(keys,[item.key]);probes++;
+    return {examined:1,unavailable:0,generation:m.policy.generation,
+      items:[{...gap,...(purpose==='admin'?{name:'Group Author',official:false}:{})}]};
+  };
+  return {...f,client,gap,row,probes:()=>probes};
+}
+test('daily startup repairs a synchronized local gap, persists its exact version and publishes only once',async()=>{
+  const f=await repairDevice(),{c,client}=f;
+  const orig=client.publish;
+  client.publish=async (...args:any[])=>{
+    assert.equal(args[6],1);assert.equal(args[5],f.m.policy.generation);
+    const saved=JSON.parse(await readFile((c as any).statePath,'utf8'));
+    assert.equal(saved.tasks[identityKey(f.manifest)].repairVersion,1);
+    return orig(...args);
+  };
+  await f.run();
+  const t=c.state.tasks[identityKey(f.manifest)];
+  assert.equal(t.state,'ready');assert.equal(t.repairVersion,undefined);assert.equal(f.sends(),1);
+  await f.notify('finish','sync',[],{});await f.run();
+  assert.equal(f.sends(),1);assert.equal(f.probes(),1);
+  assert.doesNotThrow(()=>validateState(JSON.parse(JSON.stringify(c.state)),c.config,path));
+  await c.stop();
+});
+test('repair after sync does not require an original add event; offline failures keep the same snapshot',async()=>{
+  const f=await repairDevice(),{c,client}=f;
+  const lookup=client.gaps;
+  client.gaps=async()=>{throw new GateError('service_busy');};
+  await f.run();assert.deepEqual(c.state.tasks,{});
+  client.gaps=lookup;
+  const publish=client.publish;
+  client.publish=async()=>{throw new GateError('transport_failed');};
+  await f.notify('finish','sync',[],{});await f.run();
+  const t=c.state.tasks[identityKey(f.manifest)];
+  assert.equal(t.state,'retry_wait');assert.equal(t.kind,'upload');
+  const op=t.operationId,snapshot=t.snapshot;
+  assert(snapshot);assert.equal(t.repairVersion,1);
+  t.nextAttemptAt=0;client.publish=publish;await f.run();
+  assert.equal(t.state,'ready');assert.equal(t.operationId,op);assert.equal(t.snapshot,snapshot);
+  assert.equal(f.probes(),1);assert.equal(f.sends(),1);
+  await c.stop();
+});
+test('historical, incoming, linked, missing and unsafe attachment rows never start repairs',async()=>{
+  for (const mutate of [
+    (f:any)=>f.row.creator=11,(f:any)=>f.row.official=1,(f:any)=>f.row.added-=10,
+    (f:any)=>f.m.policy.mode='manual',(f:any)=>f.m.role='reader',(f:any)=>f.client.session.groups[0].write=false,
+    (f:any)=>f.item.synced=false,(f:any)=>f.gap.creator='11',(f:any)=>f.item.createdByUserID=11,
+    (f:any)=>f.gap.parent='OTHERKEY',(f:any)=>f.gap.added=1,(f:any)=>f.gap.version=2,
+    (f:any)=>f.item.isStoredFileAttachment=()=>false,(f:any)=>f.item.libraryID=3,
+    (f:any)=>f.item.attachmentSyncedHash='a'.repeat(32),(f:any)=>f.item.deleted=true,
+    (f:any)=>f.item.library.filesEditable=false,(f:any)=>f.c.state.paused=true,
+    (f:any)=>f.z.Sync.Runner.syncInProgress=true,(f:any)=>f.c.files.attachmentPath=async()=>{throw new GateError('path_escape');},
+    (f:any)=>unlink(f.file),(f:any)=>f.c.state.received={[identityKey(f.manifest)]:true},
+    (f:any)=>f.c.state.hints={[identityKey(f.manifest)]:f.manifest},(f:any)=>f.client.session.gapCheck=false,
+  ]) {
+    const f=await repairDevice();await mutate(f);await f.run();
+    assert.equal(f.sends(),0);assert.deepEqual(f.c.state.tasks,{});
+    await f.c.stop();
+  }
+});
+test('a repair never repurposes a pending download, canceled publication or conflict',async()=>{
+  for(const state of ['cancelled','waiting_metadata','blocked','conflict','needs_auth']) {
+    const f=await repairDevice(),{c,item}=f;
+    const known=(c as any).taskFor(item,state==='waiting_metadata'?'download':'upload');
+    known.state=state;known.nextAttemptAt=Date.now()+30000;
+    const before=JSON.stringify(known);await f.run();
+    assert.equal(JSON.stringify(known),before);assert.equal(f.probes(),0);assert.equal(f.sends(),0);
+    await c.stop();
+  }
+});
+test('shutdown, deletion, policy or account change during lookup cannot start an upload',async()=>{
+  for(const mutate of [(f:any)=>f.setUser('11'),(f:any)=>f.m.role='reader',
+      (f:any)=>f.c.state.paused=true,(f:any)=>f.item.deleted=true,
+      (f:any)=>f.m.policy={...f.m.policy,revision:randomUUID()},(f:any)=>f.c.stop()]) {
+    const f=await repairDevice(),original=f.client.gaps;
+    f.client.gaps=async (...args:any[])=>{const value=await original(...args);await mutate(f);return value;};
+    await f.run();
+    assert.equal(f.sends(),0);assert.deepEqual(f.c.state.tasks,{});
+    await f.c.stop();
+  }
+});
+test('repair retries block changed versions, cannot be packed, and require a live capable server',async()=>{
+  for(const mutate of [(f:any)=>f.item.version=2,(f:any)=>f.client.session.gapCheck=false,
+      (f:any)=>f.item.createdByUserID=11,(f:any)=>f.item.attachmentSyncedHash='changed']) {
+    const f=await repairDevice();
+    await (f.c as any).repairMissing();
+    const t=f.c.state.tasks[identityKey(f.manifest)];
+    assert.equal(t.repairVersion,1);assert(t.singleOnly);
+    let saved=JSON.parse(JSON.stringify(f.c.state));
+    saved.tasks[identityKey(f.manifest)].singleOnly=false;
+    assert.throws(()=>validateState(saved,f.c.config,path),/invalid_state/);
+    mutate(f);await f.run();assert.equal(t.state,'blocked');assert.equal(t.error,'repair_changed');
+    assert.equal(f.sends(),0);await f.c.stop();
+  }
+});
+test('administrator comparison needs no local file or upload task and protects revoked views',async()=>{
+  const f=await repairDevice(),{c,m,client}=f;
+  await unlink(f.file);
+  await assert.rejects(c.unpublished(0,()=>true),/permission_denied/);
+  m.role='admin';
+  const page=await c.unpublished(0,()=>true);
+  assert.equal(page.items.length,1);
+  assert.equal(page.items[0].filename,'same-file.pdf');
+  assert.equal(page.items[0].name,'Group Author');assert.equal(page.items[0].creator,'10');
+  assert.deepEqual(c.state.tasks,{});
+  const original=client.gaps;
+  client.gaps=async(...args:any[])=>{const data=await original(...args);m.role='member';return data;};
+  await assert.rejects(c.unpublished(0,()=>true),/permission_denied/);
+  assert.deepEqual(c.state.tasks,{});await c.stop();
 });

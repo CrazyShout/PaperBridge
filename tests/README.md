@@ -2,6 +2,10 @@
 
 Use a clean checkout or extracted source with `npm ci --ignore-scripts` and `npm run check`. The automated suite uses temporary files, SQLite, loopback listeners and simulated upstream dependencies. It runs without Zotero credentials or a provider account. See the [results and limits](../docs/validation.md).
 
+## Missed attachment uploads
+
+Run `node --experimental-transform-types --test tests/gaps.test.mjs tests/controller.test.ts tests/transport.test.mjs` and `node --test service/test/membership.test.mjs`. The SQLite fixture checks paging across 2,048 records and deletion between pages. The controller and service tests cover retries, role changes, cross-account safety and commit-time checks. The native daily test creates two same-name PDFs with distinct keys and suppresses one add notification. The separate [live checklist](../docs/validation.md#missing-uploads-in-0200) requires an isolated group and authorized test accounts.
+
 ## Startup checks and reminders
 
 Run `node --experimental-transform-types --test tests/update-health.test.mjs tests/transport.test.mjs` and `node --test service/test/membership.test.mjs` for synthetic timing, opt-out, error, access and targeted delivery cases. The native daily fixture checks the details view, unreported versions, failure descriptions, reminder confirmation, bad package rejection and repeated clicks. Refer to [the real-device checklist](../docs/validation.md#update-checks-in-0192) for network and restart coverage.

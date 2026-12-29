@@ -14,7 +14,7 @@
 
 已授权设备升级后保留原绑定。通用版可识别简介带 `[PaperBridge]` 的已加入群组，仍需管理员提供的设置。也可直接从「工具 → PaperBridge → 导入服务器设置或邀请…」选择 `.paperbridge` 文件。一次连接一个群组，其余群组和个人文库沿用原设置。
 
-[下载 0.19.2 通用版](https://github.com/CrazyShout/PaperBridge/releases/download/v0.19.2/PaperBridge-0.19.2.xpi) · [公开稳定版](https://github.com/CrazyShout/PaperBridge/releases/latest) · [适用版本](docs/supported-builds.md) · [组员与管理员指南](docs/membership.zh-CN.md)
+[下载 0.20.0 通用版](https://github.com/CrazyShout/PaperBridge/releases/download/v0.20.0/PaperBridge-0.20.0.xpi) · [公开稳定版](https://github.com/CrazyShout/PaperBridge/releases/latest) · [适用版本](docs/supported-builds.md) · [组员与管理员指南](docs/membership.zh-CN.md)
 
 从 0.16.1 起，主管理员可以直接导出组内 XPI。仅在群组内分享，它包含服务器地址。公开安装包不含具体群组设置。
 
@@ -26,7 +26,13 @@
 
 **阅读**　展开条目，双击附件。插件只管理指定群组里的附件。个人文库和其他群组保留原同步设置。
 
-**发布**　确认群组开启自动上传后，在本机加入获准共享的 PDF、单文件 HTML 或 PNG、JPEG、GIF、WebP。仅本地新增的存储型附件参与排队。仅添加题录不会产生文件。历史附件或手动模式可用「发布所选附件…」。不支持的格式请保留原件。请勿分享个人回执或单人邀请。
+**发布**　确认群组开启自动上传后，在本机加入获准共享的 PDF、单文件 HTML 或 PNG、JPEG、GIF、WebP。新增的存储型附件会排队上传。仅添加题录不会产生文件。历史附件或手动模式可用「发布所选附件…」。不支持的格式请保留原件。请勿分享个人回执或单人邀请。
+
+## 有附件名却打不开
+
+Zotero 可以先同步附件名，原件仍在添加者的电脑上。0.20.0 起，开启自动上传的群组会在添加者的设备上查漏。请在保留原件的电脑上更新插件、同步 Zotero 并保持联网。同名的不同版本按附件编号分别核对。
+
+管理员打开「工具 → PaperBridge → 成员管理… → 未上传」，查看本机已同步、云端尚无发布记录的附件和添加账号。点「定位附件」核对具体版本。详见[查漏补传](docs/membership.zh-CN.md#查漏补传)。
 
 ## 谁上传了附件，哪些设备已经下载
 
@@ -36,7 +42,7 @@
 
 ## How it works
 
-Zotero synchronizes bibliographic data and native annotations. PaperBridge checks an incremental attachment index and retrieves an attachment only when a member opens it. It verifies the bytes against the published SHA-256 and preserves the original attachment key. Published originals are immutable.
+Zotero synchronizes bibliographic data and native annotations. PaperBridge checks an incremental attachment index and retrieves an attachment only when a member opens it. It verifies the bytes against the published SHA-256 and preserves the original attachment key. Published originals are immutable. On compatible managed services, the creator’s desktop can also recover missed uploads of eligible new attachments. Administrators can compare synchronized attachments with publication records.
 
 Each group runs its own service and storage. The XPI manages a pinned, restricted OpenSSH connection inside Zotero. Legacy ZIP installers serve older isolated profiles. Members use their own Zotero accounts. They do not need a cloud client, a separate API key or manual SSH setup.
 

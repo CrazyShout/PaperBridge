@@ -877,3 +877,141 @@ test('losing the managed device while checking permissions leaves no pending rem
   await f.http('manage',f.admin,remind(a.requestId),403,v192);
   assert.equal(f.db.prepare('SELECT count(*) n FROM device_updates').get().n,0);
 });
+
+const route='groups/123/gaps';
+async function gapFixture(t) {
+  const objects=new Map();
+  const f=await fixture(t,{
+    async ensure(path,bytes){objects.set(path,bytes);},
+    async read(path){await f.onRead?.();return objects.get(path);},
+  });
+  const a=f.client('8','member'), other=f.client('9','member'), admin=f.client('10','admin'), reader=f.client('11','reader');
+  for(const user of [a,other,admin,reader]){await user.apply();await user.decide();}
+  const policy=await f.manage(f.admin,{action:'policy',mode:'all',maxBytes:1048576,retry:true,revision:'initial'});
+  const docs=new Map(), requests=[];
+  function row(k,who=8,extra={}) {
+    const value={key:k,version:55,meta:{createdByUser:{id:who,username:'sample',name:'Test member',links:{private:'secret-url'}}},
+      data:{key:k,itemType:'attachment',contentType:'application/pdf',linkMode:'imported_file',
+        dateAdded:new Date(policy.enabledAt+10000).toISOString(),filename:'private-file.pdf',...extra}};
+    docs.set(k,value);
+    return value;
+  }
+  const previous=f.authority.json.bind(f.authority);
+  f.authority.json=async(k,path,context)=>{
+    if(!path.startsWith('/groups/123/items'))return previous(k,path,context);
+    if (path.includes('?')) {
+      const lookup=path.split('itemKey=')[1].split('&')[0].split(',');
+      requests.push(lookup);await f.onLookup?.();
+      return lookup.map(v=>docs.get(v)).filter(Boolean);
+    }
+    return docs.get(path.split('/').at(-1));
+  };
+  const send=async(k,{version='55',token=a.token,generation=policy.generation}={})=>{
+    const bytes=Buffer.from('%PDF-1.7\nsynthetic repair\n%%EOF');
+    const r=await fetch('http://127.0.0.1:'+f.port+'/v1/groups/123/items/'+k,{
+      method:'PUT',body:bytes,headers:{'X-Content-SHA256':sha(bytes),'X-Operation-ID':randomUUID(),
+        'Content-Type':'application/pdf',Authorization:'Bearer '+token,'X-PaperBridge-Repair':version,
+        ...(generation?{'X-PaperBridge-Auto':generation}:{})}});
+    const result=await r.json();
+    return result.error || result.status;
+  };
+  const gaps=(keys,purpose='repair',token=a.token,status=200)=>f.http(route,token,{purpose,keys},status);
+  return {f,a,other,reader,admin,row,requests,gaps,send,policy,objects};
+}
+test('fresh comparison reports the creator of the active gap, distinct from the old published attachment',async t=>{
+  const {f,a,row,gaps,send,requests,admin}=await gapFixture(t);
+  assert.equal((await f.http('session',f.admin)).gapCheck,1);
+  row('OLDFILE1');row('NEWFILE1');row('OLDTRASH',8,{deleted:1});
+  assert.equal(await send('OLDFILE1'),'ready');
+  const result=await gaps(['OLDFILE1','NEWFILE1','OLDTRASH'],'admin',admin.token);
+  assert.deepEqual(requests,[['NEWFILE1','OLDTRASH']]);
+  assert.deepEqual(result.items.map(v=>[v.key,v.creator,v.name]),[['NEWFILE1','8','Test member']]);
+  assert.equal(result.examined,3);assert.equal(result.unavailable,1);
+  assert(!/secret-url|private-file|uploadPath/.test(JSON.stringify(result)));
+  const self=await gaps(['OLDFILE1','NEWFILE1'],'repair',a.token);
+  assert.equal(self.items.length,1);assert.equal(self.items[0].key,'NEWFILE1');
+  assert(!('name' in self.items[0]));
+  assert.equal(await send('NEWFILE1'),'ready');
+  assert.deepEqual((await gaps(['OLDFILE1','NEWFILE1'],'admin',f.admin)).items,[]);
+  assert.equal(requests.length,2);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM publications').get().n,2);
+});
+test('member repair never returns other creators, unknown creators, official storage, older or unsupported rows',async t=>{
+  const {row,gaps,policy,f}=await gapFixture(t);
+  row('ALLOWED1');row('ANOTHER1',9);
+  row('NOOWNER1').meta={};row('NOIDENT1',0);row('OLDENTRY',8,{dateAdded:new Date(policy.enabledAt-1).toISOString()});
+  row('STANDARD',8,{md5:'a'.repeat(32)});row('BADDATE1',8,{dateAdded:'bad'});
+  row('LINKFILE',8,{linkMode:'linked_file'});row('UNKNOWNT',8,{contentType:'video/mp4'});
+  row('IMAGE001',8,{linkMode:'embedded_image',contentType:'image/png',parentItem:'NOTE0001'});
+  const keys='ALLOWED1 ANOTHER1 NOOWNER1 NOIDENT1 OLDENTRY STANDARD BADDATE1 LINKFILE UNKNOWNT IMAGE001'.split(' ');
+  assert.deepEqual((await gaps(keys)).items.map(x=>x.key),['ALLOWED1','IMAGE001']);
+  const detail=await gaps(keys,'admin',f.admin);
+  assert.equal(detail.items.length,8);
+  assert.equal(detail.items.find(d=>d.key==='NOOWNER1').creator,null);
+  assert.equal(detail.items.find(d=>d.key==='STANDARD').official,true);
+  const p=await f.manage(f.admin,{action:'policy',mode:'pdf',maxBytes:1048576,retry:true,revision:policy.revision});
+  assert.deepEqual((await gaps(keys)).items.map(x=>x.key),['ALLOWED1']);
+  await f.manage(f.admin,{action:'policy',mode:'manual',maxBytes:1048576,retry:true,revision:p.revision});
+  assert.deepEqual((await gaps(keys)).items,[]);
+});
+test('gap scope and malformed requests fail closed without a library scan',async t=>{
+  const {f,a,gaps,reader,requests}=await gapFixture(t);
+  for(const keys of [null,[],['x'],['MATCH001','MATCH001'],Array.from({length:129},(_,i)=>String(i).padStart(8,'0'))])
+    await gaps(keys,'repair',a.token,400);
+  await gaps(['MATCH001'],'admin',a.token,403);
+  await gaps(['MATCH001'],'repair',reader.token,403);
+  await gaps(['MATCH001'],'repair',f.sponsor.token,403);
+  await gaps(['MATCH001'],'unknown',a.token,400);
+  await f.http(route,a.token,{purpose:'repair',keys:['MATCH001'],filename:'secret'},400);
+  await f.http('groups/456/gaps',f.admin,{purpose:'admin',keys:['MATCH001']},403);
+  assert.equal(requests.length,0);
+  assert.equal(f.db.prepare('select count(*) n from operations').get().n,0);
+});
+test('one comparison only, at most 24 official records and no durable backlog under contention',async t=>{
+  const {f,row,gaps,requests}=await gapFixture(t);
+  const gate=Promise.withResolvers(),seen=Promise.withResolvers();
+  const keys=Array.from({length:128},(_,i)=>String(i).padStart(8,'0'));
+  keys.forEach(k=>row(k));
+  f.onLookup=async()=>{seen.resolve();await gate.promise;};
+  const first=gaps(keys);
+  await seen.promise;
+  try{
+    const responses=await Promise.all(Array.from({length:7},()=>gaps(keys,'admin',f.admin,503)));
+    assert(responses.every(d=>d.error==='service_busy'));
+  } finally {gate.resolve();}
+  const page=await first;
+  assert.equal(page.examined,24);assert.equal(page.items.length,24);
+  assert.deepEqual(requests,[keys.slice(0,24)]);
+  assert.equal(f.db.prepare('select count(*) n from operations').get().n,0);
+});
+test('a live denial or mid-comparison revocation cannot disclose creator details',async t=>{
+  const {f,a,row,gaps}=await gapFixture(t);
+  row('FRESHKEY');
+  f.state.editing='admins';
+  await gaps(['FRESHKEY'],'repair',a.token,403);
+  f.state.editing='members';
+  f.onLookup=()=>f.db.prepare('UPDATE invitations SET revoked=1 WHERE id=?').run(a.requestId);
+  await gaps(['FRESHKEY'],'repair',a.token,401);
+});
+test('repair requires an unchanged version, creator, authorization and policy at admission and commit',async t=>{
+  const {f,row,send,objects,other}=await gapFixture(t);
+  const r=row('TARGET01');
+  for (const opt of [{version:'54'},{version:'55x'},{generation:''},{token:other.token}])
+    assert.equal(await send('TARGET01',opt),'repair_changed');
+  assert.equal(await send('TARGET01',{generation:randomUUID()}),'policy_changed');
+  assert.equal(objects.size,0);
+  f.onRead=()=>{r.version++;};
+  assert.equal(await send('TARGET01'),'repair_changed');
+  assert.equal(f.db.prepare('SELECT count(*) n FROM manifests').get().n,0);
+  assert.equal(objects.size,1);
+  assert.equal(f.db.prepare('SELECT state FROM operations').get().state,'orphan');
+});
+test('inconsistent official gap replies are not recorded as missing',async t=>{
+  const {f,row,gaps}=await gapFixture(t);
+  const r=row('MISMATCH');
+  r.data.key='DIFFKEY1';
+  await gaps(['MISMATCH'],'admin',f.admin,503);
+  r.data.key=r.key;r.version=0;
+  await gaps(['MISMATCH'],'admin',f.admin,503);
+  assert.equal(f.db.prepare('select count(*) n from operations').get().n,0);
+});
