@@ -14,7 +14,7 @@
 
 已授权设备升级后保留原绑定。通用版可识别简介带 `[PaperBridge]` 的已加入群组，仍需管理员提供的设置。也可直接从「工具 → PaperBridge → 导入服务器设置或邀请…」选择 `.paperbridge` 文件。一次连接一个群组，其余群组和个人文库沿用原设置。
 
-[下载 0.20.0 通用版](https://github.com/CrazyShout/PaperBridge/releases/download/v0.20.0/PaperBridge-0.20.0.xpi) · [公开稳定版](https://github.com/CrazyShout/PaperBridge/releases/latest) · [适用版本](docs/supported-builds.md) · [组员与管理员指南](docs/membership.zh-CN.md)
+[下载 0.20.1 通用版](https://github.com/CrazyShout/PaperBridge/releases/download/v0.20.1/PaperBridge-0.20.1.xpi) · [公开稳定版](https://github.com/CrazyShout/PaperBridge/releases/latest) · [适用版本](docs/supported-builds.md) · [组员与管理员指南](docs/membership.zh-CN.md)
 
 从 0.16.1 起，主管理员可以直接导出组内 XPI。仅在群组内分享，它包含服务器地址。公开安装包不含具体群组设置。
 
@@ -27,6 +27,10 @@
 **阅读**　展开条目，双击附件。插件只管理指定群组里的附件。个人文库和其他群组保留原同步设置。
 
 **发布**　确认群组开启自动上传后，在本机加入获准共享的 PDF、单文件 HTML 或 PNG、JPEG、GIF、WebP。新增的存储型附件会排队上传。仅添加题录不会产生文件。历史附件或手动模式可用「发布所选附件…」。不支持的格式请保留原件。请勿分享个人回执或单人邀请。
+
+## 快速查看待办
+
+点击 Zotero 顶部的 PaperBridge，可查看待办文件、传输状态和处理建议。管理员遇到缺件时可点「查看未上传」核对添加者。需要排障时展开「查看诊断信息」。若有入组申请或升级提示，顶部按钮会优先打开对应页面。
 
 ## 有附件名却打不开
 

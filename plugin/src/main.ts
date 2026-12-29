@@ -2,7 +2,7 @@ import { canRepair, eligibleLocal, gapLimit, localPage, matchesGap, type GapList
 import { groupChoices, packagedProfile, receiptDelay, type GroupSource } from './join.ts';
 import { includesType, policyModes } from './policy.ts';
 import { Application, names, storeReceipt, exportServer } from './applications.ts';
-import { stateLabel, chooseGroup, requestForm, progressPanel, managePanel, uploadsPanel, upgradePanel, closePanel } from './member-ui.ts';
+import { stateLabel, chooseGroup, requestForm, progressPanel, managePanel, uploadsPanel, upgradePanel, transferPanel, type TransferView, closePanel } from './member-ui.ts';
 export { runKeygen } from './invitation.ts';
 export { startUpdateChecks } from './updates.ts';
 import { addUpdateAction, watchHostUpdates, notifyUpdate } from './updates.ts';
@@ -1583,7 +1583,7 @@ export class Controller {
                 ? '会话已到期'
                 : this.config.daily ? this.policyStatus() : this.config.autoUpload ? '自动传输运行中' : '手动发布';
     const activity = this.activity.describe();
-    const { summary, details, attention, pending } = queueSummary(this.activeTasks(), mode, Date.now(), activity.label, this.modeName);
+    const { summary, details, issues, attention, pending, hasMissing, remaining } = queueSummary(this.activeTasks(), mode, Date.now(), activity.label, this.modeName);
     const policy=this.membership()?.policy;
     const lines = [
       summary,
@@ -1648,17 +1648,18 @@ export class Controller {
       notice.kind === 'required' ? '需要更新' : notice.kind === 'scheduled' ? '限期更新' : '建议更新' : '';
     const compact = action || (warning ? mode : activity.label || idle || (issue ? '索引重试中' : '') ||
       (member?.pending ? '待审批 '+member.pending : ''));
+    const reason = warning ? (!accountOk ? describeError('account_changed') : this.restartRequired ? describeError('restart_required') :
+      this.state.isolationFault ? describeError('isolation_broken') : this.queueError ? describeError(this.queueError) :
+      describeError('needs_auth')) : issue ? this.indexError : !member ? '尚未核验连接，稍后会自动重试。' : '';
     const brief = [
       (member ? names[member.role] + ' · ' : '') + mode,
       notice ? noticeText(notice) : '',
       activity.label || (attention || pending ? '待办 ' + pending + ' · 需处理 ' + attention :
         (member && !warning && !issue && !this.state.paused ? '当前没有待办，双击附件即可打开。' : '')),
-      warning ? (!accountOk ? describeError('account_changed') : this.restartRequired ? describeError('restart_required') :
-        this.state.isolationFault ? describeError('isolation_broken') : this.queueError ? describeError(this.queueError) :
-        describeError('needs_auth')) : issue ? this.indexError : !member ? '尚未核验连接，稍后会自动重试。' : '',
+      reason,
       details[0],
     ].filter(Boolean).join('\n');
-    return { text: lines.join('\n'), brief, summary, compact, warning: warning || !!attention || issue || !!action,
+    return { text: lines.join('\n'), brief, summary, compact, mode, reason, issues, attention, pending, hasMissing, remaining, progress:activity.label, warning: warning || !!attention || issue || !!action,
       retry: !!pending || !!attention, busy: !!activity.label };
   }
   statusText() {
@@ -1666,7 +1667,8 @@ export class Controller {
   }
   private refreshStatus() {
     if (!this.windows.size) return;
-    const { text, summary, compact, warning, busy, retry: hasWork } = this.statusView();
+    const view=this.statusView();
+    const { text, summary, compact, warning, busy, retry: hasWork } = view;
     const notice = this.updateNotice();
     const signature = notice ? [notice.kind,notice.minimum,notice.deadline].join('/') : '';
     const showRequired = signature !== this.lastUpdateNotice && notice?.kind === 'required';
@@ -1704,13 +1706,18 @@ export class Controller {
       const panel = doc.getElementById('paperbridge-panel');
       if (panel?.hasAttribute('data-upgrade')) {
         if (!notice || panel.getAttribute('data-upgrade') !== notice.kind+'/'+notice.minimum) closePanel(win);
+      } else if (panel?.hasAttribute('data-transfers')) {
+        if (!this.sameAccount() || this.needsUpdate() || this.restartRequired) closePanel(win);
+        else panel.dispatchEvent(new win.Event('pb-view-changed'));
       } else if (panel && (panel.hasAttribute('data-uploads') ? !historyAvailable : !admin)) closePanel(win);
       if (showRequired && notice && win === (this.h.Zotero.getMainWindow?.() ?? this.windows.keys().next().value))
         this.requestUpdate(win,notice);
       const button = doc.getElementById('paperbridge-activity');
       if (button) {
         button.textContent = compact ? (this.config.daily ? 'PaperBridge · ' : 'PDF · ') + compact : 'PaperBridge';
-        button.title = text;
+        button.title = this.config.daily
+          ? (this.sameAccount() ? view.brief : describeError('account_changed'))
+          : text;
         button.setAttribute('aria-label', 'PaperBridge · ' + (notice ? compact : summary));
         button.style.color = warning ? 'var(--accent-orange, #bb6100)' :
           busy ? 'var(--accent-blue, #3274ba)' : 'inherit';
@@ -1721,6 +1728,59 @@ export class Controller {
       doc.getElementById('zgcs-pause')?.setAttribute('label', this.state.paused ? '恢复自动传输' : '暂停自动传输');
     }
   }
+  private async showManagement(win:any, start?:'approved'|'gaps') {
+    const live=()=>this.running && this.windows.has(win) && this.sameAccount() &&
+      ['admin','owner'].includes(this.membership()?.role ?? '');
+    if (!(this.transport instanceof Transport) || !live()) throw new GateError('permission_denied');
+    await managePanel(win,this.h,this.transport,live,()=>this.refreshStatus(),
+      (before,open)=>this.unpublished(before,open),start);
+  }
+  private showTransfers(win:any, detailed=false) {
+    const notice=this.updateNotice();
+    if (notice?.kind==='required' && !this.state.isolationFault && !this.restartRequired) {
+      this.requestUpdate(win,notice);
+      return;
+    }
+    const t=this.transport;
+    const group=this.config.groupIds[0];
+    if (!this.config.daily || !(t instanceof Transport) || !this.sameAccount() || this.restartRequired) {
+      this.h.Services.prompt.alert(win,'PaperBridge',this.sameAccount() ? this.statusText() : describeError('account_changed'));
+      return;
+    }
+    const z=this.h.Zotero;
+    const currentLibrary=()=>{
+      const library=z.Groups.getLibraryIDFromGroupID(Number(group));
+      return this.scopedLibrary(library) ? library : 0;
+    };
+    const read=():TransferView|undefined=>{
+      if (!this.running || !this.windows.has(win) || !this.sameAccount() || this.needsUpdate() || this.restartRequired)
+        return;
+      const library=currentLibrary();
+      const member=this.membership();
+      const permitted=!!library && member?.groupId===group;
+      const admin=permitted && (member.role==='owner' || member.role==='admin');
+      const v=this.statusView();
+      const status=[v.attention && v.attention+' 项需处理',v.pending && v.pending+' 项待办']
+        .filter(Boolean).join(' · ') || '当前没有待办';
+      const update=this.updateNotice();
+      return {
+        group:library && z.Libraries.get(library)?.name || '群组 '+group,
+        library,role:permitted ? names[member.role] : '',
+        mode:v.mode,repair:this.state.paused || !permitted ? '' : this.repairInfo,text:v.text,
+        status,progress:v.progress,notice:v.reason || (update ? noticeText(update) : ''),
+        attention:v.attention,issues:v.issues,hasMissing:v.hasMissing,remaining:v.remaining,
+        admin,gaps:admin && !this.state.isolationFault && !!t.session?.gapCheck && !!t.session?.groups[0]?.write,
+        history:permitted && !!t.session?.activityFeed,
+      };
+    };
+    transferPanel(win,this.h,read,target=>{
+      if (target==='history') {
+        const history=win.document.getElementById('paperbridge-uploads');
+        if (history && !history.hidden) history.dispatchEvent(new win.Event('command'));
+      } else void this.showManagement(win,target).catch(error=>this.showError(win,error));
+    },detailed,currentLibrary);
+  }
+
   private requestUpdate(win:any, notice:UpdateNotice) {
     if (!this.running || !this.windows.has(win) || this.state.isolationFault || this.restartRequired) return;
     try {
@@ -2003,7 +2063,7 @@ export class Controller {
           admin.dispatchEvent(new window.Event('command'));
           return;
         }
-        c.h.Services.prompt.alert(window, 'PaperBridge', c.config.daily ? view.brief : view.text);
+        c.showTransfers(window);
       });
       toolbar.insertBefore(button, toolbar.querySelector('#zotero-tb-sync-error'));
       c.refreshStatus();
@@ -2033,9 +2093,7 @@ export class Controller {
         });
         target.appendChild(e);
       };
-      add('zgcs-status', '查看传输状态', () =>
-        c.h.Services.prompt.alert(window, 'PaperBridge', c.statusText()),
-      );
+      add('zgcs-status', '查看传输状态', () => c.showTransfers(window,true));
       if(c.config.daily && c.transport instanceof Transport){
         const transport=c.transport;
         const exportForGroup = async (team: boolean) => {
@@ -2053,11 +2111,7 @@ export class Controller {
           if (!live()) throw new GateError('permission_denied');
           await uploadsPanel(window,c.h,transport,group,live);
         });
-        add('paperbridge-manage','成员管理…',async()=>{
-          const live=()=>c.running&&c.sameAccount()&&['admin','owner'].includes(c.membership()?.role??'');
-          if(!live())throw new GateError('permission_denied');
-          await managePanel(window,c.h,transport,live,()=>c.refreshStatus(),(before,open)=>c.unpublished(before,open));
-        });
+        add('paperbridge-manage','成员管理…',()=>c.showManagement(window));
       }
       addUpdateAction(c.h, window, extra);
       add('paperbridge-check', '检查服务连接', async () => {

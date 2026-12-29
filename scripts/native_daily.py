@@ -48,7 +48,12 @@ def run(executable, root):
                    cwd=executable.parent, capture_output=True, check=True, timeout=90)
     report = json.loads((root / "native.json").read_bytes())
     print(json.dumps(report))
-    expected = {"forced-dialog", "alignment-release", "dismissal-cannot-resume",
+    expected = {"status-member-no-admin", "status-technical-details", "status-cleared-on-account-change",
+                "status-exact-filename-without-query", "setup-layout-transfers", "status-role-rechecked",
+                "status-opens-live-gap", "status-cleared-after-resolution", "status-opens-approved",
+                "device-column-alignment", "narrow-visible-metric-labels", "publication-columns",
+                "summary-no-private-contact", "disclosure-restores-contact", "gap-file-identity", "gap-help-local",
+                "forced-dialog", "alignment-release", "dismissal-cannot-resume",
                 "owner-rejects-corrupt-xpi", "owner-schedules-version", "owner-rollback-without-github",
                 "directory-number-collapsed", "directory-expanded", "directory-toggle-local",
                 "directory-current-independent", "alignment-directory-multiple",
@@ -59,7 +64,7 @@ def run(executable, root):
                 "reminder-cancel", "reminder-rejects-unverified-package", "reminder-one-device-only",
                 "directory-refresh-by-device", "independent-details-and-roles", "details-no-write",
                 "release-requirement", "optional-no-forced-dialog", "earlier-wrapper-restored"}
-    if (report.get("result") != "pass" or len(report.get("checks", [])) < 137 or
+    if (report.get("result") != "pass" or len(report.get("checks", [])) < 153 or
             not expected.issubset(report["checks"])):
         raise RuntimeError("Incomplete native checks")
 

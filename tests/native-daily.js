@@ -339,9 +339,16 @@ async function startup({ rootURI, version:installedVersion }) {
         const measure=()=> {
           const rect = n=>n.getBoundingClientRect();
           const summary = [];
-          for (const w of [708,490,320]){
+          const initial=panel.style.cssText;
+          const scroller=panel.querySelector('.pb-content');
+          const priorOffset=scroller?.scrollTop;
+          for (const w of [868,708,490,320]){
             panel.style.maxWidth='none';
             panel.style.width = w+'px';
+            // Compare complete row geometry at a common origin. A scrolled
+            // child can share screen coordinates with the toolbar outside
+            // its clipping rectangle. Check the scroll boundary separately.
+            if (scroller) scroller.scrollTop=0;
             const ctrl = [...panel.querySelectorAll('input,select,button')];
             const rows=ctrl.map(n=>rect(n));
             if (panel.scrollWidth>panel.clientWidth+1) throw Error('panel-overflow-'+name+'-'+w);
@@ -360,13 +367,29 @@ async function startup({ rootURI, version:installedVersion }) {
               const bottoms=Array.from(actions.querySelectorAll('input,select,button')).map(n=>rect(n).bottom);
               if(Math.max(...bottoms)-Math.min(...bottoms)>1)throw Error('action-baseline');
             }
+            if (scroller) {
+              if (scroller.scrollWidth>scroller.clientWidth+1) throw Error('content-overflow-'+name+'-'+w);
+              const nav=panel.querySelector('.pb-nav') || panel.querySelector('.pb-header');
+              const initialNav=rect(nav);
+              scroller.scrollTop=scroller.scrollHeight;
+              if (scroller.scrollTop>0) {
+                const top=rect(scroller).top;
+                if (rect(nav).bottom>top+1 || Math.abs(rect(nav).top-initialNav.top)>1 ||
+                    !['auto','scroll'].includes(win.getComputedStyle(scroller).overflowY))
+                  throw Error('scroll-boundary-'+name+'-'+w);
+                const labels=scroller.querySelector('.pb-columns, .pb-file-cols');
+                if (labels?.getClientRects().length && Math.abs(rect(labels).top-top)>1)
+                  throw Error('column-heading-'+name+'-'+w);
+              }
+            }
             summary.push([w,rows.length,Math.round(rect(panel).height)]);
           }
-          panel.style.width='708px';panel.style.maxWidth='94vw';
+          panel.style.cssText=initial;
+          if (scroller) scroller.scrollTop=priorOffset;
           return summary;
         };
         const results=measure();
-        check(results.length===3,'alignment-'+name);
+        check(results.length===4,'alignment-'+name);
       };
 
       await inspectLayout('pending');
@@ -425,11 +448,30 @@ async function startup({ rootURI, version:installedVersion }) {
       check(detail?.hidden && !detail.childNodes.length && toggle.getAttribute('aria-expanded')==='false' &&
         !panelText().includes('索引进度') && !panelText().includes('12 / 24'),'directory-number-collapsed');
       await inspectLayout('approved');
+      const columns=find('panel').querySelector('.pb-columns');
+      const dialog=find('panel').querySelector('section');
+      const savedWidth=dialog.style.cssText;
+      dialog.style.maxWidth='none';
+      dialog.style.width='868px';
+      const align=(x,y,edge='left')=>Math.abs(x.getBoundingClientRect()[edge]-y.getBoundingClientRect()[edge])<=1;
+      const cells=['.pb-identity','.pb-build','.pb-coverage','.pb-directory','.pb-sent','.pb-downloaded'];
+      check(columns.children.length===6 && cells.every((name,j)=>
+        align(columns.children[j],cards()[0].querySelector(name),j<4?'left':'right')) &&
+        win.getComputedStyle(columns).position==='sticky','device-column-alignment');
+      check(!panelText().includes(pending.email) && !panelText().includes('Zotero ID '+pending.userId) &&
+        !find('panel').querySelector('details.pb-note').open,'summary-no-private-contact');
+      dialog.style.width='320px';
+      check(!columns.getClientRects().length &&
+        Array.from(metrics.querySelectorAll('.pb-label')).every(el=>el.getBoundingClientRect().height>=15),
+        'narrow-visible-metric-labels');
+      dialog.style.cssText=savedWidth;
       const baseCalls=listCalls;
       toggle.click();
       check(toggle.textContent==='收起' && toggle.getAttribute('aria-expanded')==='true' && !detail.hidden &&
         ['目录确认','12 / 24 条','目录检查','文献上报','设备编号','申请时间','撤销权限'].every(s=>detail.textContent.includes(s)),
         'directory-expanded');
+      check(detail.textContent.includes(pending.email) && detail.textContent.includes(pending.userId),
+        'disclosure-restores-contact');
       await inspectLayout('directory-open');
       toggle.click();
       check(detail.hidden && !button('撤销权限') && !panelText().includes('12 / 24') && listCalls===baseCalls,
@@ -668,10 +710,19 @@ async function startup({ rootURI, version:installedVersion }) {
         return {uploads:[{attachmentKey:'ATTACH01',userId:'900003',sizeBytes:2048,
           at:before ? null : Date.now(),mimeType:'application/pdf'}],next:before ? null : 2};
       };
-      find('uploads').dispatchEvent(new win.Event('command'));
+      find('activity').click();
+      await waitUntil(()=>find('panel')?.hasAttribute('data-transfers'));
+      check(!!button('群组上传记录') && !button('成员管理')?.getClientRects().length &&
+        !button('查看未上传')?.getClientRects().length &&
+        !find('panel').querySelector('details').open,'status-member-no-admin');
+      button('群组上传记录').click();
       await waitUntil(()=>find('panel')?.querySelector('article'));
       check(find('panel')?.textContent.includes('Zotero ID 900003') &&
         find('panel')?.textContent.includes('附件 ATTACH01') && !!button('下一页'), 'upload-history-entry');
+      check(find('panel').querySelector('.pb-file-cols').textContent.includes('发布者') &&
+        find('panel').querySelector('.pb-file-row .pb-key').textContent==='ATTACH01' &&
+        find('panel').querySelector('.pb-gap-by').textContent.includes('Zotero ID 900003'),
+        'publication-columns');
       await inspectLayout('uploads');
       button('下一页').click();
       await waitUntil(()=>find('panel')?.textContent.includes('时间未记录'));
@@ -687,7 +738,13 @@ async function startup({ rootURI, version:installedVersion }) {
       check(storage.getEnabledForLibrary(b.libraryID) === true, 'other-group-unchanged');
       check(storage.getEnabledForLibrary(pp) === before, 'personal-unchanged');
       check(Zotero.Prefs.get('sync.storage.groups.enabled') === true, 'preference-unchanged');
+      doc.getElementById('zgcs-status').dispatchEvent(new win.Event('command'));
+      await waitUntil(()=>find('panel')?.hasAttribute('data-transfers'));
+      check(find('panel')?.hasAttribute('data-transfers') && find('panel').querySelector('details').open &&
+        !panelText().includes(cfg.sessionToken),'status-technical-details');
       user = 900002;
+      c.refreshStatus();
+      check(!find('panel'),'status-cleared-on-account-change');
       check(storage.getEnabledForLibrary(a.libraryID) === true, 'different-account-not-intercepted');
       user = 900001;
       for (const [name, contentType] of [
@@ -809,6 +866,37 @@ async function startup({ rootURI, version:installedVersion }) {
       membership.role='admin';
       c.refreshStatus();
       check(!find('manage').hidden,'admin-access-restored');
+      const waitingForSource=c.taskFor(replacement,'download');
+      waitingForSource.error='not_published';
+      const stateBeforeView=JSON.stringify(c.state.tasks);
+      find('activity').click();
+      await waitUntil(()=>find('panel')?.querySelector('.pb-issue-title')?.textContent.includes('translated.pdf'));
+      check(panelText().includes('1 项待办') && !!button('查看未上传')?.getClientRects().length &&
+        !!button('成员管理')?.getClientRects().length && !comparisons.length &&
+        find('panel').querySelector('.pb-issue-title')?.textContent==='translated.pdf' &&
+        find('panel').querySelector('.pb-issue-meta')?.textContent.includes(replacement.key),
+        'status-exact-filename-without-query');
+      checkSetup('transfers');
+      membership.role='member';c.refreshStatus();
+      check(!button('查看未上传').getClientRects().length && !button('成员管理').getClientRects().length &&
+        JSON.stringify(c.state.tasks)===stateBeforeView && !comparisons.length,'status-role-rechecked');
+      membership.role='admin';c.refreshStatus();
+      button('查看未上传').click();
+      await waitUntil(()=>find('panel')?.querySelector('.pb-gap'));
+      check(find('panel').querySelector('.pb-gap')?.textContent.includes(replacement.key) &&
+        comparisons.join()==='admin' && JSON.stringify(c.state.tasks)===stateBeforeView,'status-opens-live-gap');
+      find('panel').querySelector('.pb-close').click();
+      // Remove only the fixture's synthetic download and restore the missed-add setup.
+      delete c.state.tasks[Object.keys(c.state.tasks).find(k=>c.state.tasks[k]===waitingForSource)];
+      comparisons.length=0;
+      find('activity').click();
+      check(find('panel')?.hasAttribute('data-transfers') && !button('查看未上传').getClientRects().length &&
+        !panelText().includes(replacement.key),'status-cleared-after-resolution');
+      button('成员管理').click();
+      await waitUntil(()=>find('panel')?.querySelector('.pb-tab[data-page=approved]'));
+      check(find('panel').querySelector('.pb-tab[data-page=approved]').getAttribute('aria-pressed')==='true',
+        'status-opens-approved');
+      find('panel').querySelector('.pb-close').click();
       find('manage').dispatchEvent(new win.Event('command'));
       await waitUntil(()=>find('panel') && button('未上传'));
       check(!!find('panel') && !!button('未上传'),'admin-can-inspect-gaps');
@@ -817,6 +905,15 @@ async function startup({ rootURI, version:installedVersion }) {
       check(panelText().includes('Add User') && panelText().includes('Zotero ID '+user) &&
         panelText().includes('translated.pdf') && panelText().includes(replacement.key) &&
         !panelText().includes(firstFile.key) && !!button('定位附件') && !activeTask(replacement),'gap-creator-and-filename');
+      const gapRow=find('panel').querySelector('.pb-gap');
+      const gapHelp=find('panel').querySelector('details.pb-note');
+      check(gapRow.querySelector('.pb-key').textContent===replacement.key &&
+        gapRow.querySelector('.pb-gap-by').textContent.includes('添加者') &&
+        gapRow.querySelector('.pb-file-mark').textContent==='PDF' &&
+        !gapHelp.open,'gap-file-identity');
+      gapHelp.querySelector('summary').click();
+      check(gapHelp.open && gapHelp.textContent.includes('发布所选附件') && comparisons.join()==='admin',
+        'gap-help-local');
       await inspectLayout('unpublished');
       find('panel').querySelector('.pb-close').click();
       membership.role='member';service.manage=manageOriginal;

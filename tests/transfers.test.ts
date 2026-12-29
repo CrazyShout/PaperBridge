@@ -112,3 +112,21 @@ test('retry and action counts remain separate while another transfer is running'
   assert.equal(view.summary, '手动发布 · 等待云端 · 待办 1 · 需处理 1');
   assert.ok(view.details.some(line => line.includes('3 秒后可重试')));
 });
+
+test('status has a bounded issue list and a missing-file shortcut beyond the visible rows', () => {
+  const base = {operationId:'op',userId:'7',profileId:'p',kind:'download' as const};
+  const view=queueSummary([
+    ...Array.from({length:8},(_,i)=>({...base,attachmentKey:'FILE000'+i,state:'blocked' as const,error:'policy_size'})),
+    {...base,attachmentKey:'GAP00001',state:'waiting_metadata',error:'not_published'},
+    {...base,attachmentKey:'OLD00001',state:'ready',error:'not_published'},
+  ],'手动发布');
+  assert.equal(view.issues.length,8);
+  assert.equal(view.remaining,1);
+  assert.equal(view.hasMissing,true);
+  assert.equal(view.pending,1);
+  assert.equal(view.attention,8);
+  assert.equal(view.issues[0].key,'FILE0000');
+  assert.equal(view.issues[0].task,'下载');
+  assert.equal(view.details[0],'下载 FILE0000  '+view.issues[0].message);
+  assert.equal(queueSummary([{...base,state:'ready',error:'not_published'}],'').hasMissing,false);
+});

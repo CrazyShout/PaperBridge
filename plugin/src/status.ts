@@ -151,20 +151,19 @@ export function queueSummary(rows: Task[], mode: string, now = Date.now(), activ
   const attention = rows.filter((t) => ['conflict', 'needs_auth', 'blocked'].includes(t.state));
   const summary = mode + (activity ? ' · ' + activity : '') + ' · 待办 ' + pending.length + ' · 需处理 ' + attention.length;
   const problemRows = [...attention, ...pending.filter((t) => t.error)];
-  const details = problemRows.slice(0, 8).map((t) => {
+  const issues = problemRows.slice(0, 8).map((t) => {
     const retry =
       automatic(t) && t.nextAttemptAt && t.nextAttemptAt > now
         ? '（' + Math.ceil((t.nextAttemptAt - now) / 1000) + ' 秒后可重试）'
         : '';
-    return (
-      (t.kind === 'upload' ? '上传' : '下载') +
-      ' ' +
-      (t.attachmentKey || '附件') +
-      '  ' +
-      describeError(t.error || 'operation_failed', direct) +
-      retry
-    );
+    return {
+      task: t.kind === 'upload' ? '上传' : '下载',
+      key: t.attachmentKey || '',
+      message: describeError(t.error || 'operation_failed', direct) + retry,
+    };
   });
+  const details = issues.map(i => i.task + ' ' + (i.key || '附件') + '  ' + i.message);
   if (problemRows.length > 8) details.push('还有 ' + (problemRows.length - 8) + ' 项待查看。');
-  return { summary, details, pending: pending.length, attention: attention.length };
+  return { summary, details, issues, pending:pending.length, attention:attention.length,
+    hasMissing:problemRows.some(t=>t.error==='not_published'),remaining:problemRows.length-issues.length };
 }

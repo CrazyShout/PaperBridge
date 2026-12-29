@@ -1,5 +1,12 @@
 # PaperBridge changes
 
+## 0.20.1 · Clearer transfer and member views
+
+- View pending attachments by filename and key in the toolbar. Expand diagnostics for timings and technical details.
+- Follow a missing publication from the transfer panel to the administrator list. Compare attachment creators and publishers in the corresponding views.
+- Show one row per device on wide windows. Move contact details and troubleshooting information into the expandable section. Keep local PDF progress visible.
+- Support light and dark themes, narrow windows and keyboard navigation. This optional desktop release keeps existing grants, storage, update preferences and group rules. The 0.20.0 service needs no redeployment.
+
 ## 0.20.0 · Recover missed uploads
 
 - Recheck eligible local originals on the creator’s desktop after startup, data sync and resume, with periodic background checks. Preserve queued downloads, explicit cancellations, prior publications and attachment identity.

@@ -2,6 +2,12 @@
 
 Versions 0.12 through 0.20 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
 
+## Desktop views in 0.20.1
+
+Run the native daily fixture on both supported desktop builds. Check alignment, scrolling, keyboard navigation, local diagnostics, role changes, account switches and delivery of a repaired file. Verify that a local status check leaves the queue unchanged and opens no new service request. The authorized missing-publications shortcut must run the normal live check and select the correct attachment key.
+
+For a separate live exercise, use an isolated group and existing provider storage. Publish and replace a same-name attachment, check the manager’s status view and verify the receiving desktop obtains the new hash. Confirm that the member sees publication history without management controls. Check the optional version setting without issuing a rule or sending a reminder.
+
 ## Missing uploads in 0.20.0
 
 1. Use two distinct writable accounts on the supported native desktops in a disposable group. Keep the live provider separate from production. Save the starting policy and verify the old ledger.
