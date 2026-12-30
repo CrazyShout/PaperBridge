@@ -514,6 +514,43 @@ async function startup({ rootURI, version:installedVersion }) {
       await waitUntil(()=>cards().length===6 && cards()[3].textContent.includes('855 / 856 条'));
       check(cards()[3].textContent.includes('待更新') && !cards()[0].querySelector('.pb-device-details').childNodes.length,
         'directory-refresh-by-device');
+      // Devices on older clients still report their own metadata and local
+      // availability. A newer admin can show both against a common denominator.
+      const priorList=testList;
+      const report=(total,present)=>({...done,coverage:{total,present,received:0,reported:now-480000}});
+      const renderCounts=async (total,stale=false)=>{
+        const first=cards()[0];
+        testList={...priorList,stats:{...priorList.stats,papers:{total,checked:total==null?null:now,stale}},
+          items:priorList.items.map((v,i)=>({...v,usage:i===3?report(412,409):i===1?report(415,409):v.usage})),
+          ownerUsage:report(415,415)};
+        button('刷新').click();
+        await waitUntil(()=>!first.isConnected && cards().length===6);
+      };
+      await renderCounts(415);
+      const idle=cards()[3], myRecord=cards().at(-1);
+      check(find('panel').querySelector('.pb-scope-total')?.textContent.includes('415 篇') &&
+        idle.textContent.includes('离线') && idle.textContent.includes('409 / 415 篇') &&
+        idle.textContent.includes('412 / 415 篇') && idle.textContent.includes('待同步 3 篇') &&
+        idle.querySelector('.pb-ring')?.textContent==='98%' &&
+        idle.querySelector('.pb-ring')?.getAttribute('aria-valuemax')==='415','group-denominator-offline');
+      check(idle.textContent.includes('待取 PDF3 篇') && idle.textContent.includes('855 / 856 条') &&
+        cards()[1].textContent.includes('415 / 415 篇') && cards()[1].textContent.includes('409 / 415 篇') &&
+        myRecord.querySelector('.pb-ring')?.textContent==='100%' && !cards()[4].querySelector('.pb-ring'),
+        'metadata-and-files-independent');
+      await inspectLayout('paper-counts');
+      await renderCounts(416);
+      check(cards()[3].textContent.includes('待同步 4 篇') && cards()[3].textContent.includes('409 / 416 篇') &&
+        cards()[5].textContent.includes('415 / 416 篇'),'offline-total-changes-on-upload');
+      await renderCounts(411);
+      check(!cards()[3].querySelector('.pb-ring')&&cards()[3].textContent.includes('待重新核对')&&
+        !panelText().includes('415 / 411'),'obsolete-counts-hidden');
+      await renderCounts(415,true);
+      check(panelText().includes('总数待更新')&&!find('panel').querySelector('.pb-ring') &&
+        !panelText().includes('待同步 3 篇'),'stale-group-count');
+      await renderCounts(null,true);
+      check(panelText().includes('全组文献总数待核对')&&!find('panel').querySelector('.pb-ring')&&
+        !panelText().includes('409 / 412'),'unavailable-group-count');
+      testList=priorList;
       const failure={automatic:'on',result:'timeout',checkedAt:now-20000,offer:''};
       const health={automatic:'plugin_off',result:'current',checkedAt:now-20000,offer:''};
       testList.updateSupport=1;

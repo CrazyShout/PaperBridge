@@ -4,7 +4,7 @@ import type { LoadGaps } from './gaps.ts';
 import { healthLabel, reminderLabel, reminderText } from './update-health.ts';
 import { verifyPublishedPackage, updateForGroup } from './updates.ts';
 import { suggestedContact, verificationText, parseVerification, type GroupChoice } from './join.ts';
-import { usageView, date, bytes } from './usage.ts';
+import { usageView, groupPapers, date, bytes } from './usage.ts';
 import { parsePolicy, policyModes } from './policy.ts';
 import { GateError } from '../../shared/model.ts';
 import { names, roles, validForm, type Contact, type Role, type Application } from './applications.ts';
@@ -983,6 +983,22 @@ export async function managePanel(
         return;
       }
       const items = all.filter((d: any) => d.status === tab);
+      const papers = groupPapers(list.stats);
+      if (tab === 'approved' && list.stats?.version === 1) {
+        const info = block(content,'paper-scope');
+        if (papers === undefined) {
+          block(info,'scope-note','旧版服务 · 分母为各设备识别的文献数');
+        } else if (papers.total === null) {
+          block(info,'scope-note','全组文献总数待核对，稍后请点刷新。');
+        } else {
+          const primary = block(info,'scope-total');
+          el(primary,'span',papers.stale ? '上次核对' : '全组文献');
+          el(primary,'strong',papers.total + ' 篇');
+          const context = block(info,'scope-note',papers.stale ?
+            papers.checked + ' · 总数待更新' : '已发布 PDF · ' + papers.checked + ' 核对');
+          if (papers.stale) context.classList.add('pb-attention');
+        }
+      }
       const repeated = new Set<string>();
       const people = new Set<string>();
       if (tab === 'approved') {
@@ -1001,7 +1017,8 @@ export async function managePanel(
       } else {
         const columns=block(content,'columns');
         columns.setAttribute('aria-hidden','true');
-        for (const label of ['成员与设备','插件版本','本地文献','目录同步','累计上传','累计下载'])
+        if (papers) content.classList.add('pb-group-count');
+        for (const label of ['成员与设备','插件版本',papers?'本地 PDF':'本地文献',papers?'条目同步':'目录同步','累计上传','累计下载'])
           block(columns,'col',label);
       }
       const fieldsByDevice = new Map<string,any>();
@@ -1170,10 +1187,18 @@ export async function managePanel(
               ring.setAttribute('aria-valuenow',String(c.present));
               ring.setAttribute('aria-valuetext',c.present+' / '+c.total+' 篇');
             }
-            metric(local,'本地文献',c ? c.present+' / '+c.total+' 篇' : '待上报','local',
+            const report=usage.report;
+            const pending=!report ? '待上报' : usage.conflict ? '待重新核对' : '总数待核对';
+            metric(local,papers?'本地 PDF':'本地文献',c ? c.present+' / '+c.total+' 篇' : pending,'local',
               c?.received!=null ? '其中插件下载 '+c.received+' 篇' : undefined);
-            const state=metric(metrics,'目录同步',usage.directory.label,'directory');
-            if (!usage.directory.current && usage.directory.label==='待更新') state.classList.add('pb-attention');
+            if (papers) {
+              const note=c && !papers.stale ?
+                c.missingEntries ? '待同步 '+c.missingEntries+' 篇' : c.total ? '数量一致' : '暂无文献' : undefined;
+              metric(metrics,'条目同步',c ? c.entries+' / '+c.total+' 篇' : pending,'entries',note);
+            } else {
+              const state=metric(metrics,'目录同步',usage.directory.label,'directory');
+              if (!usage.directory.current && usage.directory.label==='待更新') state.classList.add('pb-attention');
+            }
             metric(metrics,'累计上传',usage.uploaded.count,'sent',usage.uploaded.size);
             metric(metrics,'累计下载',usage.downloaded.count,'downloaded',usage.downloaded.size);
             if (usage.failed) block(card,'failed','最近传输　'+usage.result);
@@ -1262,11 +1287,27 @@ export async function managePanel(
             }
             if (usage) {
               section('同步与传输');
+              if (papers) {
+                const c=usage.coverage, r=usage.report;
+                if (c && !papers.stale) {
+                  pair('条目待同步',c.missingEntries+' 篇');
+                  pair('待取 PDF',c.missingPDFs+' 篇');
+                } else if (r) {
+                  pair('上次条目',r.entries+' 篇');
+                  pair('上次 PDF',r.present+' 篇');
+                }
+                pair('附件目录',usage.directory.label);
+              }
               pair('目录确认', usage.directory.progress);
               pair('目录检查', usage.directory.checked);
-              if (usage.coverage) pair('文献上报', usage.coverage.updated);
+              if (usage.report) pair('文献上报', usage.report.updated);
               else pair('文献上报','等待上报');
               if (!usage.failed) pair('最近传输', usage.result);
+              if (papers && !papers.stale && (usage.conflict || usage.coverage?.missingEntries)) {
+                block(info,'explain', usage.directory.current ?
+                  '请在该设备同步 Zotero，再点「更多操作 → 检查附件索引更新」。' :
+                  '请在该设备同步 Zotero 并检查附件索引，等待重新上报。');
+              }
             }
             section('设备与账号');
             if (d.email && !d.ownerDevice) pair(d.legacy?'设备来源':'联系邮箱',d.email);
@@ -1323,7 +1364,9 @@ export async function managePanel(
       }
       if (tab === 'approved' && items.length) {
         const note = list.stats?.version === 1
-          ? '在线指近 5 分钟有连接。目录同步统计已发布的附件，包含后来移入回收站的记录。本地文献按篇去重，累计下载含重复传输。只上报汇总，不记录阅读明细。'
+          ? (papers ? '全组按有已发布 PDF 的文献去重，排除回收站。条目同步统计设备已识别的文献，本地 PDF 统计其中已有至少一份匹配文件的文献。待取 PDF 只计算已识别条目。离线设备显示上次上报值，数量一致也可能包含不同条目。详情中的附件目录包含历史发布记录。' :
+            '旧版服务的本地文献按设备去重。目录同步包含历史发布记录。') +
+            ' 在线指近 5 分钟有连接。累计下载含重复传输。只上报汇总，不记录阅读明细。'
           : '升级到 0.16.0 或更高版本的服务后可查看设备统计。';
         ui.help(content,'统计口径与隐私',note + (list.updateSupport===1 ? ' 更新检查时间来自设备，已下发不代表已读。' : '') + (list.legacyMore ? ' 早期邀请仅展示前 128 台设备。' : ''));
       }

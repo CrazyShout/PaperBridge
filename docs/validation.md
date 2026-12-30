@@ -1,6 +1,12 @@
 # Verification scope
 
-Versions 0.12 through 0.20 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
+Versions 0.12 through 0.21 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
+
+## Shared paper totals in 0.21.0
+
+In a separate group record the initial paper and publication totals. Publish one PDF under a new parent while another device is offline. Read the changed group total with the old device report. Allow the receiver to acknowledge the attachment feed before syncing Zotero, then sync metadata alone, then open the file. Check three separate changes in the directory, recognized rows and available PDFs. Verify the downloaded bytes and repeat in the opposite direction.
+
+Check multiple PDFs on one parent, a trashed attachment and parent, restoration, a moved attachment, no report, outdated counts, old services, interrupted statistics, concurrent refreshes and low memory. Inspect only aggregates in member telemetry. Use the test library for all publication and trash operations. Confirm the original test policy and unrelated records are preserved.
 
 ## Desktop views in 0.20.1
 

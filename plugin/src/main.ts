@@ -72,6 +72,20 @@ export class Controller {
   private indexGroup = 0;
   private indexAdded = 0;
   private countAfter = 0;
+  private coverageGeneration = 0;
+  private coverageWakeAt = 0;
+  // Coalesce repeated notifications. A sync may finish while a page is in
+  // flight. Do not let that page put the old counts back to sleep for 5 min.
+  private scheduleCoverage(delay: number) {
+    if (!this.config.daily || !(this.transport instanceof Transport) ||
+        !this.transport.session?.activityFeed || this.needsUpdate()) return;
+    const now = Date.now();
+    const due = Math.max(now + delay, this.coverageWakeAt);
+    this.coverageGeneration++;
+    this.countAfter = 0;
+    if (!this.indexError) this.indexAt = Math.min(this.indexAt, due);
+    this.wakeQueue(Math.max(0,due - now));
+  }
   private restartRequired = false;
   private activeTasks() {
     return Object.entries(this.state.tasks)
@@ -261,6 +275,7 @@ export class Controller {
             if (event !== 'finish' || !this.config.daily || !this.sameAccount() ||
                 this.state.paused || this.state.isolationFault) return;
             this.scheduleRepair();
+            if (!ids?.length || ids.some(id => this.scopedLibrary(id))) this.scheduleCoverage(3000);
             let waiting = false;
             for (const t of this.activeTasks()) {
               if (t.auto && t.kind === 'upload' && t.state === 'waiting_metadata' &&
@@ -604,11 +619,7 @@ export class Controller {
       }
       if (downloaded) {
         progress.finish(true);
-        if (this.config.daily && this.transport instanceof Transport && this.transport.session?.activityFeed) {
-          this.countAfter = 0;
-          this.indexAt = Math.min(this.indexAt, Date.now() + 15000);
-          this.wakeQueue(15000);
-        }
+        this.scheduleCoverage(3000);
       }
       return path;
     } catch (error: any) {
@@ -823,6 +834,7 @@ export class Controller {
         ready(task);
         await this.save();
         // Retain staging snapshots for recovery; no automatic cache eviction.
+        this.scheduleCoverage(3000);
         await this.verify(item);
         return published;
       } catch (error: any) {
@@ -982,9 +994,11 @@ export class Controller {
     const total = new Set<string>(), present = new Set<string>(), received = new Set<string>();
     const inspect = async (m:Manifest) => {
       const item = await z.Items.getByLibraryAndKeyAsync(lib,m.attachmentKey);
-      if (!item || item.deleted || item.parentItem?.deleted || item.libraryID !== lib ||
+      if (!item || item.deleted || item.libraryID !== lib || item.key !== m.attachmentKey ||
           !this.managed(item) || !item.isPDFAttachment?.()) return;
-      const id = item.parentItem?.key || m.parentItemKey || m.attachmentKey;
+      const parent = item.parentItemID ? await z.Items.getAsync(item.parentItemID) : item.parentItem;
+      if ((item.parentItemID && (!parent || parent.libraryID !== lib)) || parent?.deleted) return;
+      const id = parent?.key || (item.parentItemID === undefined ? m.parentItemKey : null) || m.attachmentKey;
       total.add(id);
       const key = identityKey(m);
       if (received.has(id) || this.state.conflicts[key]) return;
@@ -1025,8 +1039,9 @@ export class Controller {
       if (this.needsUpdate()) await this.transport.validateConnection(true);
       const count = this.config.daily && this.transport.session?.activityFeed &&
         since !== '0' && !this.indexAdded && Date.now() >= this.countAfter;
+      const generation = this.coverageGeneration;
       const coverage = count ? await this.localCoverage(group) : undefined;
-      if (count && (!coverage || !this.running || !this.sameAccount() || this.opening.size)) {
+      if (count && (!coverage || generation !== this.coverageGeneration || !this.running || !this.sameAccount() || this.opening.size)) {
         this.indexAt = Date.now() + 15000;
         return;
       }
@@ -1058,8 +1073,11 @@ export class Controller {
         }
       }
       this.indexError = '';
-      if (page.cursor !== since) this.countAfter = 0;
-      else if (coverage) this.countAfter = Date.now() + 300000;
+      if (page.cursor !== since || generation !== this.coverageGeneration) this.countAfter = 0;
+      else if (coverage) {
+        this.countAfter = Date.now() + 300000;
+        this.coverageWakeAt = Date.now() + 15000;
+      }
       this.indexAdded += page.entries.length;
       this.indexMessage = '附件索引 · 本次收到 ' + this.indexAdded + ' 条 · ' + (page.more ? '正在更新' : '已检查') + ' · 打开时下载';
       if (!page.more) {
@@ -1367,6 +1385,7 @@ export class Controller {
             ready(task);
           });
           await this.save();
+          this.scheduleCoverage(3000);
           for (const { item } of candidates) await this.verify(item);
         } catch (e: any) {
           // Local preparation errors and per-item conflicts are isolated by

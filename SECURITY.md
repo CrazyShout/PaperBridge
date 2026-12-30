@@ -56,6 +56,12 @@ Use a private channel to the operator or maintainer. Include the PaperBridge ver
 
 Do not post sensitive material to a public issue. An independently verified security review and authenticated production rollout are still pending.
 
+## Paper progress
+
+The server derives one common denominator from the group publication catalog and Zotero item versions. It persists only a group total, the checked cursor/version and time, and group-level attachment-to-parent metadata. These tables contain no reader or device identifier. They are private library metadata and must stay out of the public source and release files. A group-wide item lookup can contain sensitive fields, which are discarded after parsing.
+
+An approved device reports its three aggregate counts through the existing authenticated feed. Each update replaces the previous counts. The panel does not solicit attachment identifiers for coverage, per-paper download history or reading activity. Avoid request-path, payload and header logging. A transfer necessarily references an attachment while in progress. Upload provenance and the separate missing-publication check have different roles. Treat all aggregate reports as advisory.
+
 ## Attachment comparison
 
 A managed desktop can submit a bounded set of attachment keys over its existing authenticated connection. Disable request-body logging. The service looks up missing records via the enrolled Zotero authority and requires live, writable membership. Administrator responses may include the Zotero creator ID, display name or username and date added. The desktop displays titles and filenames from its group library. Treat exported screenshots as group data. No per-device reading list or durable missing-file inventory is introduced.

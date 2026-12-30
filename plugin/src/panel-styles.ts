@@ -176,7 +176,17 @@ export const panelStyles = `
   & .pb-build {grid-area:1 / 2}
   & .pb-version {font-size:13px;color:var(--ink)}
   & .pb-coverage {grid-area:1 / 3;display:flex;align-items:center;gap:9px}
-  & .pb-directory {grid-area:1 / 4}
+  & .pb-paper-scope {display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 14px;
+    padding-block:14px 12px;border-bottom:1px solid var(--rule)}
+  & .pb-scope-total {display:flex;gap:8px;align-items:baseline}
+  & .pb-scope-total strong {font-size:15px}
+  & .pb-scope-note {font-size:12px;color:var(--muted)}
+  & .pb-scope-note.pb-attention {color:var(--alert)}
+  & .pb-group-count {--members:minmax(116px,1.45fr) minmax(84px,.98fr) minmax(147px,1.6fr)
+    minmax(94px,1.07fr) minmax(62px,.72fr) minmax(62px,.72fr) 48px}
+  & :is(.pb-directory,.pb-entries) {grid-area:1 / 4}
+  & .pb-entries .pb-detail {color:var(--muted)}
+  & .pb-entries .pb-value, & .pb-local .pb-value {font-variant-numeric:tabular-nums}
   & .pb-sent {grid-area:1 / 5;text-align:end}
   & .pb-downloaded {grid-area:1 / 6;text-align:end}
   & .pb-device .pb-disclosure {grid-area:1 / 7;justify-self:end}
@@ -290,8 +300,9 @@ export const panelStyles = `
     & .pb-device .pb-disclosure {grid-column:3}
     & .pb-metrics {display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr) minmax(0,.96fr) minmax(0,.96fr);
       align-items:start;gap:10px;margin-top:12px}
-    & :is(.pb-coverage,.pb-directory,.pb-sent,.pb-downloaded) {grid-area:auto}
+    & :is(.pb-coverage,.pb-directory,.pb-entries,.pb-sent,.pb-downloaded) {grid-area:auto}
     & .pb-directory {text-align:center}
+    & .pb-group-count .pb-metrics {grid-template-columns:minmax(0,1.6fr) minmax(0,1.15fr) minmax(0,.85fr) minmax(0,.85fr)}
     & .pb-coverage {align-items:flex-start}
     & .pb-ring {margin-top:5px}
     & .pb-unreported {margin-top:8px}
@@ -319,7 +330,7 @@ export const panelStyles = `
   @container pb (max-width:500px) {
     & .pb-nav {gap:0 16px}
     & .pb-nav .pb-tab {font-size:13px;min-height:34px;height:34px;gap:4px}
-    & .pb-metrics {grid-template-columns:1.6fr 1fr;gap:10px 16px;align-items:center}
+    & .pb-metrics, & .pb-group-count .pb-metrics {grid-template-columns:1.6fr 1fr;gap:10px 16px;align-items:center}
     & .pb-coverage {gap:8px}
     & :is(.pb-sent,.pb-downloaded,.pb-directory) {text-align:start}
     & .pb-disclosure {padding:3px 2px}

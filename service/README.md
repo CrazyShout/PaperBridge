@@ -1,5 +1,17 @@
 # PaperBridge manifest service
 
+## Shared group paper counts (0.21.0)
+
+Back up the service while stopped. Start the new service before installing the client upgrade. The new SQLite tables are additive. Rollback leaves the existing grants, publication cursor and client policies intact. A restored backup clears the derived counts. No storage adapter or public endpoint change is required.
+
+An authorized administrator can opt into a group snapshot on the ordinary list request with both `X-PaperBridge-Stats: 1` and `X-PaperBridge-Papers: 1`. Preserve both headers on the private route. The response adds only `stats.papers` with `total`, `checked` (epoch milliseconds) and `stale`. With no usable snapshot both numeric values are null. Older clients and other management actions retain their existing contract.
+
+A publication trigger adds a parent or standalone PDF once, within the same commit as the manifest. An interrupted upload has no effect. A cold start and authorized list reads reconcile publications against live Zotero [item lists](https://www.zotero.org/support/dev/web_api/v3/basics) using the [library version](https://www.zotero.org/support/dev/web_api/v3/syncing). Exclude trash, unrecognized items, non-PDF files and inactive parents. On an unchanged library and publication cursor one version check suffices. Otherwise check both the attachment and top-level versions, and refetch changed published PDF metadata in sets of at most 24. Merge or move operations are reflected at the next successful reconciliation.
+
+Use one scan per service, at most 34 API requests per pass, no more than 512 KiB per response, at most 16,000 entries per version map and 96 SQLite rows per page. Incomplete pages, changed versions, foreground transfers, throttling or less than 24 MiB of headroom defer the count. A list request waits at most 2.5 seconds for statistics after authorization. A short cache of 30 seconds is invalidated by new publications. After a partial scan, retry by refreshing the panel. Larger libraries that exceed the limits keep a clearly marked stale or pending count. No full-library scan runs on a device heartbeat.
+
+Each device still reports only three integers. Its reported total is the number of recognized papers, not the group's denominator. Aggregate counts cannot establish exact set membership or identify missing papers on a device. A count greater than the group total requires a fresh report. The common denominator is independent of device activity.
+
 ## Missing publications (0.20.0)
 
 Upgrade the private manifest service before the clients. A managed session advertises `gapCheck: 1`. Only the authenticated, private route accepts `POST /v1/groups/<id>/gaps`. Never expose it on the public application endpoint. Allow `X-PaperBridge-Repair` on individual uploads.

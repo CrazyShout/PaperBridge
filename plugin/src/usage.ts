@@ -35,6 +35,17 @@ function directoryView(indexed: number | null, total: number, checked: number | 
   };
 }
 
+// Old services only know the device's own denominator. A failed or stale
+// group count must never silently fall back to that number.
+export function groupPapers(stats: any) {
+  if (stats?.version !== 1 || !time(stats.now) || !count(stats.total) ||
+      !Object.hasOwn(stats, 'papers')) return;
+  const p = stats.papers;
+  if (!p || !count(p.total) || p.total > stats.total || p.total > 9999999 ||
+      !time(p.checked) || p.checked > stats.now || typeof p.stale !== 'boolean')
+    return {total:null, stale:true, checked:''} as const;
+  return {total:p.total as number, stale:p.stale as boolean, checked:date(p.checked,stats.now)};
+}
 export function usageView(stats: any, u: any) {
   if (stats?.version !== 1 || !count(stats.total) || !time(stats.now)) return;
   if (u === null) return { empty: true as const };
@@ -57,13 +68,20 @@ export function usageView(stats: any, u: any) {
   }
   const online = stats.now >= u.seen && stats.now - u.seen <= 300000;
   const c = u.coverage;
-  const coverage = c && count(c.present) && count(c.total) && c.present <= c.total &&
+  const papers = groupPapers(stats);
+  const report = c && count(c.present) && count(c.total) && c.present <= c.total &&
       c.total <= 9999999 && time(c.reported) && c.reported <= stats.now
-    ? { present:c.present, total:c.total, updated:stamp(c.reported),
-        received:count(c.received) && c.received<=c.present ? c.received : null,
-        percent:c.total ? Math.floor(100*c.present/c.total) : null } : null;
+    ? { present:c.present as number, entries:c.total as number, updated:stamp(c.reported),
+        received:count(c.received) && c.received<=c.present ? c.received : null } : null;
+  const total = papers === undefined ? report?.entries : papers.total;
+  const conflict = !!report && total != null && report.entries > total;
+  const coverage = report && total != null && !conflict ? {
+    ...report, total, missingEntries:total - report.entries,
+    missingPDFs:report.entries - report.present,
+    percent:total && !papers?.stale ? Math.floor(100*report.present/total) : null,
+  } : null;
   return {
-    empty: false as const, online, result, failed, coverage,
+    empty: false as const, online, result, failed, coverage, report, conflict,
     seen: stamp(u.seen),
     directory: directoryView(u.indexed, stats.total, u.checked, stats.now),
     uploaded: { count: u.uploads + ' 份', size: bytes(u.upBytes) },

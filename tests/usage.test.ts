@@ -67,3 +67,42 @@ test('do not print malformed counts or infer a directory when the report is miss
     assert.equal(usageView({...stats,total},usage),undefined);
   assert.equal(usageView(stats,null)?.directory,undefined);
 });
+
+const group={...stats,total:870,papers:{total:415,checked:stats.now-1000,stale:false}};
+const record={...usage,indexed:870,coverage:{present:409,total:412,received:0,reported:stats.now-2000}};
+test('the same denominator covers offline and online members even if the index has caught up',()=>{
+  for(const seen of [stats.now,stats.now-600000]) {
+    const u=usageView(group,{...record,seen});
+    assert.equal(u?.directory?.current,true);
+    assert.equal(u?.coverage?.entries,412);
+    assert.equal(u?.coverage?.present,409);
+    assert.equal(u?.coverage?.total,415);
+    assert.equal(u?.coverage?.missingEntries,3);
+    assert.equal(u?.coverage?.missingPDFs,3);
+    assert.equal(u?.coverage?.received,0);
+    assert.equal(u?.coverage?.percent,98);
+    assert.equal(u?.online,seen===stats.now);
+  }
+  const metadata=usageView(group,{...record,coverage:{...record.coverage,total:415}});
+  assert.equal(metadata?.coverage?.missingEntries,0);
+  assert.equal(metadata?.coverage?.missingPDFs,6);
+  assert.equal(metadata?.coverage?.present,409);
+  assert.equal(usageView({...group,papers:{...group.papers,total:416}},record)?.coverage?.total,416);
+  assert.equal(usageView(group,{...record,coverage:null})?.coverage,null);
+});
+test('an old service, a real zero, failed checks and obsolete device counts are distinct',()=>{
+  assert.equal(usageView({...stats,total:870},record)?.coverage?.total,412);
+  const check=(p:any)=>usageView({...group,papers:p},record);
+  for(const p of [null,{}, {...group.papers,checked:stats.now+1},{...group.papers,total:871},
+    {...group.papers,total:1.3},{...group.papers,stale:'false'},{total:null,stale:true,checked:null}]) {
+    assert.equal(check(p)?.coverage,null);
+    assert.equal(check(p)?.report?.present,409);
+  }
+  assert.equal(check({...group.papers,total:411})?.conflict,true);
+  assert.equal(check({...group.papers,total:411})?.coverage,null);
+  assert.equal(check({...group.papers,stale:true})?.coverage?.percent,null);
+  const empty=usageView({...group,papers:{...group.papers,total:0}},
+    {...record,coverage:{present:0,total:0,received:0,reported:stats.now}});
+  assert.equal(empty?.coverage?.percent,null);
+  assert.equal(empty?.coverage?.total,0);
+});

@@ -155,6 +155,10 @@ export async function restoreState(config, source, destination) {
       db.exec('DELETE FROM applications');
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sponsor_leases'").get())
       db.exec('DELETE FROM sponsor_leases');
+    for (const table of ['group_papers','paper_parents','group_paper_keys']) {
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))
+        db.exec('DELETE FROM ' + table);
+    }
     db.prepare("UPDATE meta SET value=? WHERE name='epoch'").run(randomUUID());
     db.exec("UPDATE sessions SET expires=0; DELETE FROM meta WHERE name LIKE 'previous:%'; COMMIT");
   } finally {

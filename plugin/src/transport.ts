@@ -349,7 +349,7 @@ export class Transport {
     return this.request(
       this.config.endpoint!.replace(/\/$/, '') + '/v1/manage',
       { method: 'POST', headers: body.action === 'list'
-          ? { 'Content-Type': 'application/json', 'X-PaperBridge-Stats': '1' }
+          ? { 'Content-Type': 'application/json', 'X-PaperBridge-Stats': '1', 'X-PaperBridge-Papers': '1' }
           : { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
       (response) => this.json(response, 524288),
     );

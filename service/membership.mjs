@@ -62,6 +62,26 @@ function sponsor(store, c) {
     throw fail(503, 'sponsor_unavailable');
   return rows[0];
 }
+// Prime a cold count under the existing sponsor. This path has no member
+// session and cannot produce device reports, reminders or grant changes.
+export async function primePapers(store, c, authority, counter) {
+  if (!counter?.cold()) return;
+  const account = sponsor(store,c);
+  const key = store.unseal(account.sealed);
+  const check = () => {
+    const current = sponsor(store,c);
+    if (account.owner !== current.owner || account.sealed !== current.sealed) throw denied();
+  };
+  const group = c.membership.groupId;
+  const grant = await authority.inspect(key,group,null,true,undefined,
+    {fresh:true,requireAdmin:true,beforeNetwork:check});
+  check();
+  if (grant.userId !== c.autoRenewSponsor || !grant.write) throw denied();
+  // A partial scan retains only validated parent metadata. Never retry in
+  // a tight loop or let a cold tally consume the budget for a transfer.
+  return counter.read(key,check,true);
+}
+
 function matches(session, c) {
   return (
     c.membership &&
@@ -305,7 +325,7 @@ async function apply(store, c, authority, input, receipt, version) {
   }
   return response(store, c, existing());
 }
-function view(store, c, manager, who, withUsage, version) {
+function view(store, c, manager, who, withUsage, version, papers) {
   const m = c.membership,
     db = store.db;
   const rows = db
@@ -334,7 +354,7 @@ function view(store, c, manager, who, withUsage, version) {
     ...(metrics ? {
       ...(updates ? {updateSupport:1,...(manager==='owner' ?
         {ownerUpdate:updates(m.adminDevice,metrics.version(m.adminDevice))} : {})} : {}),
-      stats: {version:1, now:metrics.now, total:metrics.total},
+      stats: {version:1, now:metrics.now, total:metrics.total, ...(papers ? {papers} : {})},
       clientPolicies: clientPolicies(db,c,metrics.now),
       ...(manager === 'owner' ? { ownerUsage: metrics.read(m.adminDevice), ownerVersion:metrics.version(m.adminDevice) } : {}),
       legacyMore: legacy.length>128,
@@ -364,7 +384,7 @@ function view(store, c, manager, who, withUsage, version) {
     }),
   };
 }
-async function manage(store, c, authority, token, session, data, withUsage, version) {
+async function manage(store, c, authority, token, session, data, withUsage, version, counter) {
   const { db } = store,
     m = c.membership;
   const role = roleFor(store, c, session);
@@ -407,7 +427,11 @@ async function manage(store, c, authority, token, session, data, withUsage, vers
     if (role !== 'owner') throw denied();
     return serverProfile(c);
   }
-  if (data.action === 'list') return view(store, c, role, session.userId, withUsage, version);
+  if (data.action === 'list') {
+    const papers = withUsage && counter ? await counter.read(session.key, check) : undefined;
+    check();
+    return view(store, c, role, session.userId, withUsage, version, papers);
+  }
   if (typeof data.id !== 'string' || !uuid.test(data.id)) throw denied();
   if (data.action === 'remind') {
     const recipient=()=>reminderRecipient(db,m,account.owner,role,session.userId,version,data);
@@ -560,7 +584,7 @@ function limiter() {
     consume(bucket, now, 30, 2000);
   };
 }
-export function membershipHandler(store, c, authority) {
+export function membershipHandler(store, c, authority, counter) {
   const admit = limiter();
   let active = 0,
     requests = 0,
@@ -587,7 +611,8 @@ export function membershipHandler(store, c, authority) {
         const session = store.session(token);
         expire(store.db);
         return await manage(store, c, authority, token, session, input,
-          req.headers['x-paperbridge-stats'] === '1', version);
+          req.headers['x-paperbridge-stats'] === '1', version,
+          req.headers['x-paperbridge-papers'] === '1' ? counter : undefined);
       }
       if (req.url === '/v1/apply') {
         if (Date.now() - window >= 60000) {

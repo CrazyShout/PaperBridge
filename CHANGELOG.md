@@ -1,5 +1,12 @@
 # PaperBridge changes
 
+## 0.21.0 · One group total for paper progress
+
+- Use a server count of distinct live papers with a published PDF. A new publication updates the group even when a device is offline.
+- Show recognized entries and local PDF availability separately. Move historical attachment confirmations into device details. Label missing, outdated and incompatible reports.
+- Recheck aggregate progress after Zotero sync and file transfers. Keep existing approvals, download privacy and optional upgrade policy.
+- Bound and share metadata refreshes. Preserve the previous snapshot on pressure or upstream failure. Older services keep the per-device display until upgraded.
+
 ## 0.20.1 · Clearer transfer and member views
 
 - View pending attachments by filename and key in the toolbar. Expand diagnostics for timings and technical details.

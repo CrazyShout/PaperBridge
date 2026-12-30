@@ -1971,3 +1971,65 @@ test('administrator comparison needs no local file or upload task and protects r
   await assert.rejects(c.unpublished(0,()=>true),/permission_denied/);
   assert.deepEqual(c.state.tasks,{});await c.stop();
 });
+
+test('an unchanged feed can report new metadata and later a local PDF without sending any identifiers',async()=>{
+  const f=await newDevice(),c=f.c as any;
+  try {
+    const client=c.transport,scope=c.config.storageNamespace+'/123';
+    const cursor='a'.repeat(24)+'.8',seen:string[]=[];
+    f.sync();
+    c.state.publicationCursors={[scope]:cursor};
+    c.state.hints={[identityKey(f.manifest)]:f.manifest};
+    c.state.manifests={};
+    client.session.activityFeed=true;
+    client.changes=async(group:string,pos:string,counts:string)=>{
+      assert.equal(group,'123');assert.equal(pos,cursor);
+      if(counts)seen.push(counts);
+      return {cursor,entries:[],more:false};
+    };
+    let hasItem=false,hasFile=false;
+    f.z.Items.getByLibraryAndKeyAsync=async()=>hasItem?f.item:false;
+    c.files.attachmentPath=async()=>f.file;
+    f.h.IOUtils.exists=async()=>hasFile;
+    f.h.IOUtils.stat=async()=>({type:'regular',size:f.manifest.sizeBytes});
+    c.indexAt=0;
+    await c.refreshIndex();
+    assert.deepEqual(seen,['0/0/0']);
+    const later=c.indexAt;
+    await f.notify('finish','sync',[1],{});
+    assert.equal(c.indexAt,later);
+    hasItem=true;
+    await f.notify('finish','sync',[2],{});
+    assert.ok(c.indexAt<=Date.now()+15000);
+    c.indexAt=0;await c.refreshIndex();
+    assert.deepEqual(seen,['0/0/0','0/1/0']);
+    hasFile=true;c.state.received={[identityKey(f.manifest)]:true};
+    await f.notify('finish','sync',[],{});
+    c.indexAt=0;await c.refreshIndex();
+    assert.deepEqual(seen,['0/0/0','0/1/0','1/1/1']);
+    assert.equal(f.sends(),0);
+    assert.equal(c.state.publicationCursors[scope],cursor);
+  }finally{await c.stop();}
+});
+test('Zotero finish during the report re-arms coverage but never overrides backoff or pause',async()=>{
+  const f=await newDevice(),c=f.c as any;
+  try {
+    const cursor='b'.repeat(24)+'.1';
+    c.state.publicationCursors={[c.config.storageNamespace+'/123']:cursor};
+    c.transport.session.activityFeed=true;
+    c.localCoverage=async()=>'0/0/0';
+    c.transport.changes=async()=>{
+      await f.notify('finish','sync',[],{});
+      return {cursor,entries:[],more:false};
+    };
+    c.indexAt=0;await c.refreshIndex();
+    assert.equal(c.countAfter,0);
+    assert.ok(c.indexAt<=Date.now()+3000);
+    c.indexError='authorization_backoff';
+    const later=c.indexAt=Date.now()+90000;
+    await f.notify('finish','sync',[],{});assert.equal(c.indexAt,later);
+    c.indexError='';c.state.paused=true;
+    await f.notify('finish','sync',[],{});assert.equal(c.indexAt,later);
+    assert.equal(f.sends(),0);
+  }finally{await c.stop();}
+});

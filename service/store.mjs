@@ -1,5 +1,6 @@
 import { updateSchema } from './update-health.mjs';
 import { clientSchema } from './client-policy.mjs';
+import { paperSchema } from './papers.mjs';
 import { usageSchema } from './usage.mjs';
 import { policySchema } from './policy.mjs';
 import { membershipSchema } from './membership.mjs';
@@ -122,6 +123,7 @@ export class Store {
       membershipSchema(db);
       policySchema(db);
       usageSchema(db);
+      paperSchema(db);
       clientSchema(db);
       updateSchema(db);
       return new Store(db, key, lock, lockPath);

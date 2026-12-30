@@ -219,8 +219,24 @@ export class ZoteroAuthority {
       throw fail(503, 'authorization_unavailable');
     return this.fetch(url, options);
   }
+  // Statistics use two fixed, group-scoped version lists. Never let a
+  // management request choose an API path, group, filter or page size.
+  async paperPage(key, group, kind, keys, beforeNetwork, signal) {
+    const path = '/groups/' + group + '/items';
+    if (!this.groups.includes(group) || !/^[1-9][0-9]{0,14}$/.test(group))
+      throw fail(400, 'invalid_official_path');
+    let suffix;
+    if (kind === 'attachments') suffix = '?itemType=attachment&format=versions';
+    else if (kind === 'parents') suffix = '/top?format=versions';
+    else if (kind === 'details' && Array.isArray(keys) && keys.length && keys.length <= 24 &&
+      keys.every(k => typeof k === 'string' && /^[A-Z0-9]{8}$/.test(k)))
+      suffix = '?itemKey=' + keys.join(',') + '&limit=24';
+    else throw fail(400, 'invalid_batch');
+    return this.json(key, path + suffix, { beforeNetwork, queueSignal:signal, paperPage:true });
+  }
   async json(key, p, context = {}) {
     if (
+      !(context.paperPage && /^\/groups\/[1-9][0-9]{0,14}\/items(?:\/top\?format=versions|\?itemType=attachment&format=versions)$/.test(p)) &&
       !/^\/(keys\/current|groups\/[1-9][0-9]{0,14}(\/items(?:\/[A-Z0-9]{8}|\?itemKey=[A-Z0-9]{8}(?:,[A-Z0-9]{8}){0,23}&limit=24))?)$/.test(
         p,
       )
@@ -245,7 +261,7 @@ export class ZoteroAuthority {
             if (this.now() < this.deferUntil || (context.valid && !context.valid()) ||
                 (context.sessionLive && !context.sessionLive())) throw fail(503,'authorization_unavailable');
           } : undefined },
-        1048576,
+        context.paperPage ? 524288 : 1048576,
       );
       const seconds = (name) => {
         const v = r.headers?.get(name);
@@ -261,6 +277,17 @@ export class ZoteroAuthority {
       if (r.status === 401 || r.status === 403 || r.status === 404) throw fail(403, 'permission_denied');
       if (!r.ok) throw fail(503, 'authorization_unavailable');
       const result = JSON.parse(r.bytes.toString());
+      if (context.paperPage) {
+        const header = name => {
+          const raw = r.headers.get(name);
+          if (typeof raw !== 'string' || !/^(0|[1-9][0-9]{0,14})$/.test(raw))
+            throw fail(503,'invalid_metadata');
+          return Number(raw);
+        };
+        if (r.status !== 200 || /rel="?next/i.test(r.headers.get('Link') ?? ''))
+          throw fail(503,'invalid_metadata');
+        return { version:header('Last-Modified-Version'), count:header('Total-Results'), data:result };
+      }
       context.completedLeg?.();
       return result;
     } catch (e) {

@@ -1015,3 +1015,50 @@ test('inconsistent official gap replies are not recorded as missing',async t=>{
   await gaps(['MISMATCH'],'admin',f.admin,503);
   assert.equal(f.db.prepare('select count(*) n from operations').get().n,0);
 });
+
+test('paper totals are available only in a freshly authorized stats list, never in a member feed',async t=>{
+  const f=await fixture(t);
+  const a=f.client(),manager=f.client('9','admin');
+  for(const d of [a,manager]) {await d.apply();await d.decide();}
+  const head={...statsHeaders,'X-PaperBridge-Papers':'1'};
+  const list=(token=f.admin,headers=head,status=200)=>f.http('manage',token,{action:'list'},status,headers);
+  const {cursor}=await f.http('groups/123/changes?since=0',a.token);
+  const send=value=>f.http('groups/123/changes?since='+cursor,a.token,undefined,200,
+    {'X-PaperBridge-Coverage':value});
+  await send('409/412/0');
+  let calls=0;
+  f.authority.paperPage=async(_,group,kind,keys,check)=>{
+    check();calls++;
+    assert.equal(group,'123');
+    const data=kind==='details' ? keys.map(key=>({key,version:1,data:{
+      key,version:1,itemType:'attachment',contentType:'application/pdf',linkMode:'imported_file',parentItem:'PAPER001'
+    }})) : kind==='parents'? {PAPER001:1}:{FILE0001:1};
+    return {version:1,count:Object.keys(data).length,data};
+  };
+  const id='123/FILE0001';
+  f.db.prepare('INSERT INTO manifests VALUES (?,?,?)').run(id,JSON.stringify({mimeType:'application/pdf'}),'sample');
+  assert.equal((await list(f.admin,statsHeaders)).stats.papers,undefined);
+  await list(a.token,head,403);
+  assert.equal(calls,0);
+  const body=await list();
+  assert.equal(body.stats.papers.total,1);
+  assert.equal(body.items.find(d=>d.id===a.requestId).usage.coverage.total,412);
+  assert.equal((await list(manager.token)).stats.papers.total,1);
+  assert(!JSON.stringify(body).includes('FILE0001')&&!JSON.stringify(body).includes('PAPER001'));
+  assert.equal(calls,3);
+  assert.equal((await f.http('session',a.token)).papers,undefined);
+  await manager.decide('revoke');
+  await list(manager.token,head,401);
+  assert.equal(calls,3);
+});
+
+test('admin revocation during a shared paper refresh prevents the response and the group write',async t=>{
+  const f=await fixture(t),c=f.client('9','admin');
+  await c.apply();await c.decide();
+  f.authority.paperPage=async()=>{
+    f.db.prepare('UPDATE invitations SET revoked=1 WHERE id=?').run(c.requestId);
+    return {version:1,count:0,data:{}};
+  };
+  await f.http('manage',c.token,{action:'list'},401,{...statsHeaders,'X-PaperBridge-Papers':'1'});
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM group_papers').get().n,0);
+});

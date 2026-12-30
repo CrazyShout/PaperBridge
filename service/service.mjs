@@ -6,14 +6,15 @@ import { sessionUpdate } from './update-health.mjs';
 import { clientPolicy, deviceRule, observeVersion } from './client-policy.mjs';
 import { authorizePolicy, groupPolicy } from './policy.mjs';
 import { checkGaps, authorizeRepair } from './gaps.mjs';
-import { membershipHandler, roleFor, sessionMembership } from './membership.mjs';
+import { membershipHandler, primePapers, roleFor, sessionMembership } from './membership.mjs';
 import { formats, leaf, validPrefix } from './formats.mjs';
 import http from 'node:http';
 import { scheduleSponsor } from './sponsor.mjs';
 import { redeem } from './invite.mjs';
 import { pipeline } from 'node:stream/promises';
 import { ReadCache, blocks } from './read-cache.mjs';
-import { MemoryBudget, releasePages } from './memory.mjs';
+import { paperCounter } from './papers.mjs';
+import { MemoryBudget, memoryProbe, releasePages } from './memory.mjs';
 import { Spool, verifySnapshot, verifyStream } from './spool.mjs';
 import { readFile, open, unlink, link } from 'node:fs/promises';
 import path from 'node:path';
@@ -243,7 +244,6 @@ export async function startService(config, injected = {}) {
     await store.close();
     throw fail(400, 'streaming_backend_required');
   }
-  const membership = membershipHandler(store,config,authority);
   const spool = new Spool(config);
   const budget = config.lowMemory && (config.readCacheBytes || config.warmLinks)
     ? new MemoryBudget(config.readCacheBytes ?? 0, injected.memoryProbe) : undefined;
@@ -266,6 +266,10 @@ export async function startService(config, injected = {}) {
   let serial = Promise.resolve(),
     closing, linkScan;
   const pending = new Set();
+  const probe = budget ? () => budget.availableNow() : injected.memoryProbe ?? memoryProbe();
+  const counter = config.membership && paperCounter(store.db, config.membership.groupId, authority,
+    () => closing || queuedWrites || downloads || comparing || feeds >= 2 ? 0 : probe());
+  const membership = membershipHandler(store,config,authority,counter);
   const packCapable = config.lowMemory && config.membership && typeof backend.readSlice === 'function';
   function enqueueWrite(req, perform) {
     if (queuedWrites >= 8) throw Object.assign(fail(503, 'service_busy'), { retryAfter: 2 });
@@ -1486,6 +1490,10 @@ export async function startService(config, injected = {}) {
           'PaperBridge startup cached ' + cache.entries.size + ' objects (' + cache.bytes + ' bytes)',
         );
     });
+  const primed = counter && !injected.authority ? warmed.then(async () => {
+    await stopSponsor.initial;
+    if (!closing && canWarm()) await primePapers(store,config,authority,counter);
+  }).catch(() => { /* An explicit stats request can finish an interrupted scan. */ }) : undefined;
   // Ordinary periodic scans only refresh links. A paused startup pass
   // can resume at idle and skips verified descriptors still in the cache.
   let linkTimer;
@@ -1507,6 +1515,7 @@ export async function startService(config, injected = {}) {
       clearInterval(linkTimer);
       clearInterval(timer);
       warming?.abort();
+      const stoppingCount = counter?.stop();
       pairs.close();
       preparing?.controller.abort();
       closing = (async () => {
@@ -1520,7 +1529,7 @@ export async function startService(config, injected = {}) {
         await flushUsage(store.db);
         await maintenance;
         await preparing?.done;
-        await stopSponsor();
+        await Promise.all([stopSponsor(), stoppingCount, primed]);
         await warmed;
         await refresh;
         if (!injected.authority) authority.close();
