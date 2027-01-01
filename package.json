@@ -3,7 +3,7 @@
   "version": "0.21.1",
   "private": true,
   "type": "module",
-  "license": "AGPL-3.0-or-later",
+  "license": "SEE LICENSE IN LICENSE",
   "engines": {
     "node": "24.24.0"
   },

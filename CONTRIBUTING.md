@@ -1,5 +1,7 @@
 # Contributing to PaperBridge
 
+Check the [project license](LICENSE) before submitting a change. The [OpenList overlay](deploy/openlist/LICENSE) has separate terms. Keep third-party notices with the code they cover.
+
 1. Read the [architecture](docs/architecture.md) and [security boundaries](SECURITY.md). Keep real desktop profiles and secrets outside the repository. Use the synthetic fixtures in `tests/fixtures`.
 2. Install the Node version in `.node-version`, use `npm ci --ignore-scripts`, run `npm run check` and add a failing regression for each behavioral fix. Source tests also require Python 3.9+ and Git.
 3. Keep the existing group and attachment keys, immutable revision, service owner binding and no-overwrite behavior. Audit new Zotero hooks on actual builds, cover them in the startup capability check and exercise them with native guard tests. Follow the [host upgrade checklist](docs/supported-builds.md#audit-a-new-distribution) before changing version bounds.

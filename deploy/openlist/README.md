@@ -2,6 +2,13 @@
 
 This source overlay is for a private PaperBridge relay and an OpenList server on the same machine. Members keep their current Zotero plugin and invitation. OpenList owns the Baidu authorization, renewals, path checks, signature verification and download proxy. The relay never receives a Baidu token or a provider URL. The default installation uses unmodified OpenList.
 
+### License
+
+This directory, including the installer and tests, remains under the
+[GNU Affero General Public License v3 or later](LICENSE). Preserve the
+OpenList notices and this license when distributing the overlay or a
+modified OpenList build. The root MITNC-1.0 license does not apply here.
+
 ### What changes
 
 For a verified, immutable standalone PDF, PaperBridge supplies its manifest size to the authenticated local `/api/fs/get` request. OpenList checks the scope, then asks Baidu for metadata and a download link using one exact path. The [Baidu metadata API](https://yun.baidu.com/union/doc/基础网盘服务/获取文件信息/查询文件信息/) accepts the path array as a form field. The driver still uses the [official download flow](https://yun.baidu.com/union/doc/基础网盘服务/下载/) and follows the first redirect explicitly. The signed `/p` endpoint streams bytes to the relay. The relay checks length, PDF type, SHA-256 and current Zotero access before completing delivery.

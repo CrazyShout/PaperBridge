@@ -50,14 +50,30 @@ class PackageTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_path(name)
 
+    def test_licenses_follow_their_distribution_boundaries(self):
+        repo = Path(__file__).resolve().parents[1]
+        license_text = (repo / "LICENSE").read_text(encoding="utf-8")
+        self.assertIn("SPDX-License-Identifier: LicenseRef-MITNC-1.0", license_text)
+        self.assertIn("NO CLAUDE EXCLUSION AND RESERVATION OF RIGHTS", license_text)
+        project = json.loads((repo / "package.json").read_bytes())
+        lock = json.loads((repo / "package-lock.json").read_bytes())
+        self.assertEqual(project["license"], "SEE LICENSE IN LICENSE")
+        self.assertEqual(project["license"], lock["packages"][""]["license"])
+        overlay = repo / "deploy/openlist"
+        terms = (overlay / "LICENSE").read_text(encoding="utf-8")
+        self.assertIn("GNU AFFERO GENERAL PUBLIC LICENSE", terms)
+        self.assertNotIn("MITNC", terms)
+        for path in overlay.glob("*.go"):
+            self.assertTrue(path.read_bytes().startswith(b"// SPDX-License-Identifier: AGPL-3.0-or-later"))
+
     def test_openlist_overlay_only_contains_reviewed_sources(self):
         overlay = Path(__file__).resolve().parents[1] / "deploy" / "openlist"
-        for name in ("README.md", "install.py", "driver.go", "transport.go",
+        for name in ("LICENSE", "README.md", "install.py", "driver.go", "transport.go",
                      "driver_test.go", "transport_test.go", "flush_test.go", "promotion_test.go"):
             relative = "deploy/openlist/" + name
             check_path(relative)
             check_content(relative, (overlay / name).read_bytes())
-        for name in ("data.db", "server.env", "test.json", "openlist-pb", "local.go",
+        for name in ("LICENSE.local", "data.db", "server.env", "test.json", "openlist-pb", "local.go",
                      "access.txt", "tmp/driver.go", "other.py", "README-local.md"):
             with self.assertRaises(ValueError):
                 check_path("deploy/openlist/" + name)

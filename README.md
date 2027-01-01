@@ -4,7 +4,7 @@
 
 **在日常 Zotero 里分享群组附件，保留原生批注。**
 
-[中文指南](docs/README.zh-CN.md) · [English setup](docs/installation.md) · [Supported builds](docs/supported-builds.md) · [Service setup](service/README.md)
+[中文指南](docs/README.zh-CN.md) · [English setup](docs/installation.md) · [Supported builds](docs/supported-builds.md) · [Service setup](service/README.md) · [许可 / License](#license)
 
 ## 升级到 Zotero 11 后菜单消失了？
 
@@ -76,3 +76,9 @@ npm run release:local
 The local release command tests the project, verifies the source tree and builds the XPI, `updates.json` and archives in `dist/`. See [publishing a stable release](docs/operations.md#stable-updates). It does not publish a release. The optional [OneDrive](docs/onedrive.md) and [WebDAV](docs/webdav.md) experiments have separate setup and validation requirements.
 
 [Testing](tests/README.md) · [Contributing](CONTRIBUTING.md) · [Dependencies](docs/DEPENDENCIES.md) · [Changes](CHANGELOG.md) · [Logo](brand/README.md)
+
+## License
+
+PaperBridge 的原创代码和文档采用 [MITNC-1.0（No Claude）](LICENSE)。第 2 条规定了针对 Anthropic 等主体的限制，其他使用者可按条款商用。[OpenList 适配目录](deploy/openlist/LICENSE) 继续采用 AGPL-3.0-or-later。已发布的 0.21.1 及更早版本沿用各自附带的许可。
+
+Original PaperBridge code and documentation in this revision are source-available under [MITNC-1.0](LICENSE). The [OpenList overlay](deploy/openlist/LICENSE) remains under AGPL-3.0-or-later. Zotero, OpenList and other [third-party components](docs/DEPENDENCIES.md) retain their own licenses. Earlier releases keep the terms included with them.
