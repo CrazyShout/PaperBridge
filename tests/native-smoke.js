@@ -207,6 +207,35 @@ var runNativeSmoke = async function (c) {
     report.annotationKey = originalAnnotationKey;
     report.groupId = String(group.groupID);
     let annotation;
+    if (Zotero.platformMajorVersion >= 153) {
+      await test('reader-only window owns one menu and preserves the first window', async () => {
+        const first = Zotero.getMainWindow();
+        const extra = await Zotero.Reader.open(managed.id, undefined, {openInWindow:true,allowDuplicate:true});
+        const other = extra?._window;
+        check(other && first !== other, 'Expected a second main window');
+        try {
+          await extra._initPromise;
+          await extra._internalReader._primaryView.initializedPromise;
+          check(!other.ZoteroPane.libraryView && other.Zotero_Tabs.selectedType === 'reader',
+            'Unexpected library tab');
+          check(other.document.querySelectorAll('#paperbridge-menu').length === 1 &&
+            other.document.querySelectorAll('#paperbridge-activity').length === 1,
+            'Reader window controls unavailable');
+          check(extra.itemID === managed.id && extra._internalReader._primaryView._iframeWindow
+            .PDFViewerApplication.pdfDocument.numPages === 3, 'Wrong reader attachment');
+          check(await c.ensure(managed) === managed.getFilePath(), 'Reader changed the file identity');
+          await other.ZoteroPane.viewAttachment(managed.id);
+          check(other.ZoteroPane.libraryView?.loaded &&
+            other.document.querySelectorAll('#paperbridge-activity').length === 1,
+            'Reader-only window failed to open the attachment again');
+        } finally {
+          other.close();
+          for (let i=0; i<60 && !other.closed; i++) await Zotero.Promise.delay(50);
+        }
+        check(other.closed && first.document.querySelectorAll('#paperbridge-menu').length === 1,
+          'Opening a second window affected the first window');
+      });
+    }
     await test('native annotation creation with verified PDF', async () => {
       annotation = await Zotero.Annotations.saveFromJSON(managed, makeAnnotation(originalAnnotationKey));
       check(annotation.parentID === managed.id, 'Wrong parent attachment');

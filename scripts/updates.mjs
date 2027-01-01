@@ -11,8 +11,7 @@ export function updateManifest(manifest, bytes) {
   if (
     app?.id !== id || app.update_url !== repository + '/releases/latest/download/updates.json' ||
     !/^\d+\.\d+\.\d+$/.test(version) ||
-    !/^\d+\.\d+\.\d+$/.test(app.strict_min_version) ||
-    app.strict_min_version !== app.strict_max_version ||
+    app.strict_min_version !== '10.0.11' || app.strict_max_version !== '11.*' ||
     !Buffer.isBuffer(bytes) || !bytes.length
   ) throw Error('Invalid stable update metadata');
   const { strict_min_version, strict_max_version } = app;

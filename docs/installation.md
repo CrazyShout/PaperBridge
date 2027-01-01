@@ -1,5 +1,11 @@
 # Install in an existing Zotero library
 
+## Recover after a Zotero 11 upgrade
+
+Use Tools → Plugins in Zotero, even if the PaperBridge menu is missing. Check for updates or use the gear menu → Install Plugin From File… to install the [0.21.1 XPI](https://github.com/CrazyShout/PaperBridge/releases/download/v0.21.1/PaperBridge-0.21.1.xpi) over the old copy. Leave it zipped. Keep the original profile and binding. Enable the plugin if you previously switched it off yourself. Restart, choose Tools → PaperBridge → 检查服务连接 and open a published PDF. An already authorized device needs no new request.
+
+The same XPI has been tested on macOS and Windows 11 x64 with Zotero 10.0.11, 11.0 and 11.0.1. No service change is required for this fix.
+
 ### Group paper totals in 0.21.0
 
 Install the service update first for a shared denominator. An older server still supports per-device counts. The administrator panel labels that fallback. Existing member devices can continue using their current approvals and aggregate reports. The release has no mandatory upgrade rule by default.
@@ -75,7 +81,7 @@ With the 0.16 service, authorized managers can see recent device activity, direc
 Use a [supported desktop build](supported-builds.md) on macOS or Windows 11 x64. Windows requires the OpenSSH Client optional feature. Install the same verified XPI on either platform. For [device approvals](membership.zh-CN.md), ask the [operator](operations.md) for the shared server profile. Legacy deployments can use private invitations.
 
 1. Join the group. Sign in to the usual Zotero profile and sync data until the group appears. Wait for the current sync to finish.
-2. Open Tools → Plugins → gear → Install Plugin From File… and choose the unextracted [PaperBridge 0.21.0 XPI](https://github.com/CrazyShout/PaperBridge/releases/download/v0.21.0/PaperBridge-0.21.0.xpi). Both platforms use the same XPI.
+2. Open Tools → Plugins → gear → Install Plugin From File… and choose the unextracted [PaperBridge 0.21.1 XPI](https://github.com/CrazyShout/PaperBridge/releases/download/v0.21.1/PaperBridge-0.21.1.xpi). Both platforms use the same XPI.
 3. Choose Tools → PaperBridge → 导入服务器设置或邀请… and verify the group, sender and destination. With a shared profile, enter your name, contact email and requested role. Send your numeric Zotero ID and ten-character device code to the administrator through a known private channel. Check 申请进度 or let the plugin poll while open. Each device needs approval. A legacy single-device invitation instead activates on confirmation and should be discarded after use.
 4. Use 检查服务连接 to check service access. Start Zotero normally next time. Keep your existing global sync preferences. The plugin intercepts native file transfer for the invited group while active. Other groups and the personal library retain their previous behavior.
 5. Open the PaperBridge status to check the current group policy. After approval, add an authorized stored file to the group from this desktop. Zotero syncs metadata first. In automatic mode, eligible new attachments then upload without a menu action. Double-click a paper’s attachment on the other device to fetch it. For an older attachment or manual mode, sync the record, then select the attachment or a note with embedded images and choose 发布所选附件…. Add a new attachment for a revision.
@@ -98,4 +104,4 @@ For an activated 0.12.0 daily profile, finish pending work, install the new XPI 
 
 Starting with 0.12.1, Zotero can periodically install compatible stable versions using the GitHub release manifest and its SHA-256 digest. This follows the native per-plugin policy. Once connected, use Tools → PaperBridge → 更多操作 → 检查更新与兼容性… for a read-only check. To apply an update immediately use the PaperBridge details in Tools → Plugins. A network error leaves the version unconfirmed. If necessary install the [reviewed release](https://github.com/CrazyShout/PaperBridge/releases/latest) manually.
 
-The plugin checks the running host version, platform and BuildID before attaching to libraries. An active daily binding also listens for downloaded or staged host updates. It can warn about unreviewed builds before restart, but external upgrades and disabled add-ons cannot provide that notification. If the menu disappears, pause shared edits and review the original native sync settings. Check [compatibility](supported-builds.md) before updating Zotero.
+A stable host in the [supported range](supported-builds.md) can run after startup checks even if its build number is new. If required interfaces are missing, look for 兼容性受限 and use its update controls. A connected daily installation can warn about an out-of-range Zotero update before restart when the host reports it. External installers and disabled add-ons may provide no warning. Pause shared edits while the menu is missing or compatibility is limited. Zotero applies its existing storage settings when the plugin is inactive. Keep your library and preferences in place.

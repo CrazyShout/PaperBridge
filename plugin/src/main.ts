@@ -7,7 +7,8 @@ export { runKeygen } from './invitation.ts';
 export { startUpdateChecks } from './updates.ts';
 import { addUpdateAction, watchHostUpdates, notifyUpdate } from './updates.ts';
 import { noticeText, type UpdateNotice } from './client-version.ts';
-import { assertSupportedBuild } from './compatibility.ts';
+import { checkRuntime } from './compatibility.ts';
+export { recovery } from './recovery.ts';
 import {
   GateError,
   ORIGIN,
@@ -2048,17 +2049,30 @@ export class Controller {
       'viewAttachment',
       (original) =>
         async function (this: any, ids: any, ...args: any[]) {
+          let library: number | undefined;
           for (const id of Array.isArray(ids) ? ids : [ids]) {
             const item = await c.h.Zotero.Items.getAsync(id);
             if (c.running && c.managed(item)) {
               try {
                 await c.ensure(item);
+                library ??= item.libraryID;
               } catch (error) {
                 c.showError(window, error);
                 return;
               }
             }
           }
+          if (library && !window.closed && c.running) {
+            // Zotero 11's native viewer consults collectionsView even when the
+            // window contains only a reader. Resolve a view in this window.
+            const pane = window.ZoteroPane;
+            if (!pane.collectionsView && typeof pane.openLibraryViewForLibrary === 'function') {
+              const view = await pane.openLibraryViewForLibrary(library);
+              if (!view?.loaded || !pane.collectionsView) return;
+            }
+            if (c.config.daily && !c.scopedLibrary(library)) return;
+          }
+          if (library && (window.closed || !c.running)) return;
           return original.call(this, ids, ...args);
         },
     );
@@ -2685,8 +2699,8 @@ export class Onboarding {
 }
 
 export async function start(h: Host): Promise<Controller | Onboarding> {
-  const { Zotero: z, IOUtils: io, PathUtils: p, Services: s } = h;
-  assertSupportedBuild(z.version, s.appinfo.OS, s.appinfo.appBuildID);
+  checkRuntime(h);
+  const { Zotero: z, IOUtils: io, PathUtils: p } = h;
   const legacy = p.join(z.Profile.dir, 'group-cloud-sync.json');
   const daily = p.join(privateDir(h), 'binding.json');
   const old = await io.exists(legacy);

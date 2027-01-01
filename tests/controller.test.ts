@@ -33,8 +33,13 @@ async function harness() {
   const noop = () => {};
   const z: any = {
     Users: { getCurrentUserID: () => user },
-    Groups: { getGroupIDFromLibraryID: () => 123 },
-    Items: { exists: () => true, getAsync: async () => item, merge: noop, moveChildItems: noop },
+    getMainWindow: noop, getMainWindows: () => [],
+    DB: { queryAsync: noop, executeTransaction: noop },
+    Libraries: { get: noop }, File: { pathToFile: noop },
+    Attachments: { getStorageDirectory: noop },
+    Notes: { ensureEmbeddedImagesAreAvailable: noop },
+    Groups: { getGroupIDFromLibraryID: () => 123, getLibraryIDFromGroupID: noop, get: noop },
+    Items: { get: noop, getAll: async () => [], getByLibraryAndKeyAsync: noop, exists: () => true, getAsync: async () => item, merge: noop, moveChildItems: noop },
     Prefs: {
       get: () => pref,
       set: (_: string, v: boolean) => {
@@ -44,7 +49,7 @@ async function harness() {
     },
     Reader: { _readers: [], open: noop, openPreview: noop },
     Sync: {
-      Runner: { getAPIClient: () => ({}) },
+      Runner: { getAPIClient: () => ({}), downloadFile: noop },
       Data: {
         Local: {
           getCacheObject: async () => ({ key: item.key, version: item.version, data: {} }),
@@ -53,20 +58,22 @@ async function harness() {
         },
       },
       Storage: {
+        Utilities: { getItemFromRequest: noop },
         Local: { getEnabledForLibrary: noop },
         Mode: { ZFS: { prototype: { uploadFile: noop, downloadFile: noop } } },
       },
     },
     PDFWorker: { import: noop, export: noop, deletePages: noop, rotatePages: noop },
     Annotations: { saveFromJSON: noop },
-    Item: { prototype: { _saveData: noop, _eraseData: noop } },
+    Item: { prototype: { _saveData: noop, _eraseData: noop, isStoredFileAttachment: noop, getFilePath: noop,
+      getFilePathAsync: noop, getAttachments: noop, _updateAttachmentStates: noop } },
     Notifier: { registerObserver: () => 1, unregisterObserver: noop, trigger: async () => {} },
     logError: noop,
     getStorageDirectory: () => ({ path: root }),
   };
   const h: any = {
     Zotero: z,
-    PathUtils: { join: path.join, parent: path.dirname },
+    PathUtils: { join: path.join, parent: path.dirname, filename: path.basename, split: (p: string) => p.split(path.sep) },
     Services: {
       uuid: { generateUUID: () => '{' + randomUUID() + '}' },
       prefs: {
@@ -80,6 +87,7 @@ async function harness() {
       },
     },
     IOUtils: {
+      read: noop, write: noop, getChildren: async () => [], readUTF8: noop, readJSON: noop,
       makeDirectory: (p: string) => mkdir(p, { recursive: true }),
       exists: async (p: string) => !!(await stat(p).catch(() => null)),
       writeUTF8: (p: string, text: string) => writeFile(p, text),
@@ -1324,6 +1332,7 @@ test('daily mode downloads missing images in the note only for the selected grou
 test('unconfigured daily profile gets onboarding only, no library guards or storage edits', async () => {
   const { z, h, changes } = await dailyHarness();
   z.Profile = { dir: '/fake' };
+  z.DataDirectory = { dir: '/fake-data' };
   z.version = '10.0.11';
   h.Services.appinfo = { OS: 'Darwin', appBuildID: '20261216160235' };
   const local = z.Sync.Storage.Local,
@@ -2032,4 +2041,37 @@ test('Zotero finish during the report re-arms coverage but never overrides backo
     await f.notify('finish','sync',[],{});assert.equal(c.indexAt,later);
     assert.equal(f.sends(),0);
   }finally{await c.stop();}
+});
+
+test('a compatible future build runs with the real scope boundary, an absent hook fails before disk or network',async t=>{
+  const f=await dailyHarness();
+  t.after(()=>import('node:fs/promises').then(fs=>fs.rm(f.root,{recursive:true,force:true})));
+  const {h,z,changes}=f;
+  z.Profile={dir:'/fake'};
+  z.DataDirectory={dir:f.root};
+  z.version='11.2.4';
+  h.Services.appinfo={OS:'WINNT',appBuildID:'20280416210304'};
+  const module=await start(h);
+  assert.equal(typeof (module as any).connect,'function');
+  await module.stop();
+  let io=0;
+  h.IOUtils.exists=()=>{io++;return false;};
+  const original=z.Sync.Storage.Local.getEnabledForLibrary;
+  for (const [owner,name] of [
+    [z.Sync.Storage.Local,'getEnabledForLibrary'],[z.Sync.Storage.Mode.ZFS.prototype,'uploadFile'],
+    [z.Item.prototype,'_saveData'],[z.Groups,'getGroupIDFromLibraryID'],[z.Reader,'open'],
+    [z.PDFWorker,'export'],[z.Notifier,'registerObserver'],[h.PathUtils,'join'],[h.IOUtils,'move'],
+    [z.Users,'getCurrentUserID'],[z,'getMainWindows'],
+  ] as const) {
+    const prev=owner[name];
+    delete owner[name];
+    await assert.rejects(start(h),/host_hook_unavailable/);
+    owner[name]=prev;
+    assert.equal(z.Sync.Storage.Local.getEnabledForLibrary,original);
+  }
+  z.version='12.0';
+  await assert.rejects(start(h),/unsupported_build/);
+  assert.equal(io,0);
+  assert.equal(f.calls(),0);
+  assert.deepEqual(changes,[]);
 });

@@ -121,6 +121,29 @@ async function startup({ rootURI, version:installedVersion }) {
       panel.style.width = original;
       check(true, 'setup-layout-'+name);
     };
+    // Exercise a later patch and a removed storage hook with the actual host's
+    // remaining interfaces. Both substitutions are confined to this sandbox.
+    const later = new Proxy(z, { get: (t,k) => k==='version' ? '11.8.9' : t[k] });
+    const nextHost = { ...onboardingHost, Zotero:later,
+      Services:new Proxy(fakeServices,{get:(t,k)=>k==='appinfo' ?
+        {OS:Services.appinfo.OS,appBuildID:'20300101000000'}:t[k]}) };
+    const laterSetup=await ZGCS.start(nextHost);
+    laterSetup.attachWindow(win);
+    check(find('join') && !find('activity') && storage.getEnabledForLibrary===helper,'later-build-onboarding');
+    await laterSetup.stop();
+    const missing=new Proxy(later,{get:(t,k)=>k==='Sync' ?
+      {Storage:{Local:{}},Runner:t.Sync.Runner,Data:t.Sync.Data}:t[k]});
+    let issue;
+    try { await ZGCS.start({...nextHost,Zotero:missing}); } catch(e) { issue=e; }
+    check(issue?.code==='host_hook_unavailable' && issue.section==='storage','missing-hook-detected');
+    const fallback=ZGCS.recovery(nextHost,issue);
+    fallback.attachWindow(win);fallback.attachWindow(win);
+    check(find('recovery') && find('updates') && find('plugins') &&
+      !find('join') && !find('manage') && !find('activity') && !doc.getElementById('zgcs-publish') &&
+      storage.getEnabledForLibrary===helper && Zotero.Prefs.get('sync.storage.groups.enabled')===true &&
+      doc.querySelectorAll('#paperbridge-menu').length===1,'recovery-ui-only');
+    await fallback.stop();
+    check(!find('menu') && !find('recovery') && !find('updates'),'recovery-cleanup');
     const first = await ZGCS.start(onboardingHost);
     check(typeof first.connect === 'function' && storage.getEnabledForLibrary === helper, 'idle-no-hooks');
     first.attachWindow(win);
@@ -583,7 +606,7 @@ async function startup({ rootURI, version:installedVersion }) {
         const xpi=base+'PaperBridge-'+installedVersion+'.xpi';
         const entry={version:installedVersion,update_link:xpi,
           update_hash:'sha256:f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d',
-          applications:{zotero:{strict_min_version:Zotero.version,strict_max_version:Zotero.version}}};
+          applications:{zotero:{strict_min_version:'10.0.11',strict_max_version:'11.*'}}};
         let badPackage=true;
         globalThis.fetch=async url=>{
           if(url!==xpi && url!==base+'updates.json')throw Error('unexpected-url');
@@ -653,7 +676,7 @@ async function startup({ rootURI, version:installedVersion }) {
         const xpi=base+'PaperBridge-'+installedVersion+'.xpi';
         const entry={version:installedVersion,update_link:xpi,
           update_hash:'sha256:f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d',
-          applications:{zotero:{strict_min_version:Zotero.version,strict_max_version:Zotero.version}}};
+          applications:{zotero:{strict_min_version:'10.0.11',strict_max_version:'11.*'}}};
         globalThis.fetch=async url=>{
           if(url!==xpi && url!==base+'updates.json')throw Error('unexpected-url');
           hits++;
@@ -976,6 +999,43 @@ async function startup({ rootURI, version:installedVersion }) {
       });
       check(!c.managed(target), 'skip-personal-pdf');
       check(Object.keys(c.state.tasks).length === 5, 'no-extra-uploads');
+      if (Zotero.platformMajorVersion>=153) {
+        // The second library tab has different element ids. No paper may be
+        // published from the previous view while a tab is selected.
+        const tabs=win.Zotero_Tabs, pane=win.ZoteroPane, firstTab=tabs.selectedID;
+        const firstView=pane.libraryView, publish=c.publish, originalServices=host.Services;
+        host.Services=fakeServices;
+        const picked=[];
+        const previousError=c.showError;
+        c.showError=(_win,error)=>{proofs.tabError=String(error.code||error.name);};
+        c.publish=async item=>{picked.push(item.id);};
+        const secondTab=tabs.addLibraryTab({select:true});
+        try {
+          const view=await pane.waitForLibraryView(secondTab);
+          check(view?.loaded && view!==firstView && view.tabID===tabs.selectedID,'second-library-loaded');
+          await pane.selectItem(replacement.id,{libraryView:view});
+          check(pane.getSelectedItems().length===1 && pane.getSelectedItems()[0].id===replacement.id,
+            'second-library-selected');
+          check(c.managed(pane.getSelectedItems()[0]), 'second-selected-managed');
+          const publishMenu=doc.getElementById('zgcs-publish');
+          check(!publishMenu.disabled,'second-publish-available');
+          publishMenu.dispatchEvent(new win.Event('command'));
+          await waitUntil(()=>picked.length || proofs.tabError);
+          check(!proofs.tabError && picked.join()===String(replacement.id),'publish-only-active-library');
+          tabs.select(firstTab);
+          await pane.selectItem(target.id,{libraryView:firstView});
+          check(tabs.selectedID===firstTab && pane.getSelectedItems()[0]?.id===target.id &&
+            !c.managed(pane.getSelectedItems()[0]),'first-library-still-private');
+          check(doc.querySelectorAll('#paperbridge-activity').length===1 &&
+            doc.querySelectorAll('#paperbridge-menu').length===1,'one-menu-per-window');
+        } finally {
+          c.publish=publish;
+          c.showError=previousError;
+          host.Services=originalServices;
+          delete proofs.alert;
+          tabs.close(secondTab);
+        }
+      }
       const duplicate = await Zotero.DB.executeTransaction(async () =>
         Zotero.Attachments.copyAttachmentToLibrary(target, a.libraryID),
       );
@@ -1032,6 +1092,18 @@ async function startup({ rootURI, version:installedVersion }) {
       await c.stop();
     }
     check(storage.getEnabledForLibrary === helper, 'earlier-wrapper-restored');
+    const bindingFile=PathUtils.join(d,'binding.json');
+    const bindingHash=await IOUtils.computeHexDigest(bindingFile,'sha256');
+    const restored=await ZGCS.start({...host,Zotero:later,Services:nextHost.Services});
+    try{
+      restored.attachWindow(win);
+      check(!!find('activity')&&!find('join')&&restored.config.profileId===cfg.profileId&&
+        storage.getEnabledForLibrary(a.libraryID)===false && storage.getEnabledForLibrary(b.libraryID)===true &&
+        storage.getEnabledForLibrary(pp)===before,'later-build-resumes-binding');
+      check((await IOUtils.computeHexDigest(bindingFile,'sha256'))===bindingHash &&
+        Object.keys(restored.state.tasks).length===Object.keys(c.state.tasks).length,'later-build-preserves-journal');
+    }finally{await restored.stop();}
+    check(storage.getEnabledForLibrary===helper && !find('activity') && !find('menu'),'later-build-shutdown');
     storage.getEnabledForLibrary = previous;
     proofs.result = 'pass';
   } catch (e) {

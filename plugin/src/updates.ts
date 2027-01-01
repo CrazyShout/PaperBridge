@@ -1,5 +1,5 @@
 import { meets, noticeText, stableVersion, type UpdateNotice } from './client-version.ts';
-import { assertSupportedBuild } from './compatibility.ts';
+import { assertSupportedBuild, nativeTested, supportsRelease } from './compatibility.ts';
 import type { Host } from './host.ts';
 
 import { addonID as ID, automaticMode, bindManager, lastCheck, recordCheck, managerFailure,
@@ -15,8 +15,9 @@ export function pendingWarning(os: string, update: any): string {
     return '';
   } catch {
     const target = typeof version === 'string' && /^[\w.-]{1,32}$/.test(version) ? ' ' + version : '';
-    return 'Zotero' + target + ' 已准备更新。当前 PaperBridge 尚未验证该构建，重启后可能停用。' +
-      '请先完成待办并核对兼容版本。插件停用时，群组文件会按 Zotero 原设置同步。';
+    return 'Zotero' + target + ' 已准备更新。当前 PaperBridge 尚未支持该版本，重启后可能停用。' +
+      '请先完成待办，在「工具 → 插件」检查兼容更新。保留插件和原文库。' +
+      '插件停用时，群组文件会按 Zotero 原设置同步，请暂停添加或修改共享附件。';
   }
 }
 
@@ -66,13 +67,15 @@ export function watchHostUpdates(h: Host): () => void {
 
 // Use the same compatibility resolver as Zotero. An explicit check is advisory.
 // Installation, permissions and automatic update preferences belong to Zotero.
-export async function checkVersion(h: Host): Promise<string> {
+export async function checkVersion(h: Host, issue?: string): Promise<string> {
   const { OS, appBuildID } = h.Services.appinfo;
-  assertSupportedBuild(h.Zotero.version, OS, appBuildID);
+  if (!issue) assertSupportedBuild(h.Zotero.version, OS, appBuildID);
+  const state = issue || (nativeTested(h.Zotero.version, OS, appBuildID)
+    ? '当前构建已实测' : '接口检查通过 · 此构建尚未实测');
   const lines = [
     'PaperBridge ' + (h.pluginVersion ?? ''),
-    'Zotero ' + h.Zotero.version + ' · ' + (OS === 'Darwin' ? 'macOS' : 'Windows') +
-      ' · ' + appBuildID + ' · 当前构建兼容',
+    'Zotero ' + h.Zotero.version + ' · ' + (OS === 'Darwin' ? 'macOS' : OS === 'WINNT' ? 'Windows' : '其他系统') +
+      ' · ' + appBuildID + ' · ' + state,
   ];
   const warning = pendingWarning(OS, await readyUpdate(h));
   if (warning) lines.push(warning);
@@ -173,7 +176,7 @@ async function readRelease(h:Host,target?:string,signal?:AbortSignal) {
         (target && version!==target) || info?.update_link!==releaseLink(version) ||
         typeof info?.update_hash!=='string' || !/^sha256:[a-f0-9]{64}$/.test(info.update_hash))
       throw new CheckFailure('invalid');
-    if (app?.strict_min_version!==h.Zotero.version || app?.strict_max_version!==h.Zotero.version)
+    if (!supportsRelease(h.Zotero.version, app?.strict_min_version, app?.strict_max_version))
       throw new CheckFailure('incompatible');
     return {version,link:releaseLink(version),hash:info.update_hash as string};
   } catch (error) {
@@ -284,7 +287,7 @@ export function notifyUpdate(h: Host, notice: UpdateNotice) {
   } catch { /* The toolbar remains available if notifications are disabled. */ }
 }
 
-export function addUpdateAction(h: Host, win: any, menu: any) {
+export function addUpdateAction(h: Host, win: any, menu: any, issue?: string) {
   const action = win.document.createXULElement('menuitem');
   action.id = 'paperbridge-updates';
   action.setAttribute('label', LABEL);
@@ -293,7 +296,7 @@ export function addUpdateAction(h: Host, win: any, menu: any) {
     action.setAttribute('disabled', 'true');
     action.setAttribute('label', '正在检查 PaperBridge 更新…');
     try {
-      const message = await checkVersion(h);
+      const message = await checkVersion(h, issue);
       if (action.isConnected && !win.closed) h.Services.prompt.alert(win, 'PaperBridge · 更新与兼容性', message);
     } finally {
       action.removeAttribute('disabled');

@@ -2,7 +2,7 @@
 
 | 组件 | 固定版本/提交 | 使用情况 | 许可证 |
 | --- | --- | --- | --- |
-| Zotero Desktop | [构建矩阵](supported-builds.md) | 本次主测 10.0.11，不随插件分发 | AGPL-3.0-or-later |
+| Zotero Desktop | [构建矩阵](supported-builds.md) | 实测 10.0.11、11.0、11.0.1，不随插件分发 | AGPL-3.0-or-later |
 | Node.js | [24.24.0 LTS](https://nodejs.org/en/blog/release/v24.24.0) | 构建和服务端使用相同安全更新版本 | MIT 等上游声明 |
 | TypeScript | 7.0.2 | 仅构建依赖 | Apache-2.0 |
 | esbuild | 0.28.2 | 仅构建依赖 | MIT |

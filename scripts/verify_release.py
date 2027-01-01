@@ -77,13 +77,13 @@ def verify(repo=REPO, bundles_only=False):
     repo_url = "https://github.com/CrazyShout/PaperBridge"
     require(app["update_url"] == repo_url + "/releases/latest/download/updates.json", "Incorrect update source")
     supported = app["strict_min_version"]
-    require(supported == app["strict_max_version"] == "10.0.11", "Unreviewed update range")
+    require(supported == "10.0.11" and app["strict_max_version"] == "11.*", "Unreviewed update range")
     feed = dist / "updates.json"
     require(feed.is_file() and not feed.is_symlink(), "Missing update feed")
     expected_update = {
         "version": version, "update_link": f"{repo_url}/releases/download/v{version}/{xpi.name}",
         "update_hash": "sha256:" + xpi_hash,
-        "applications": {"zotero": {"strict_min_version": supported, "strict_max_version": supported}},
+        "applications": {"zotero": {"strict_min_version": supported, "strict_max_version": app["strict_max_version"]}},
     }
     require(json.loads(feed.read_bytes()) == {"addons": {app["id"]: {"updates": [expected_update]}}},
             "Update metadata does not match the shipping XPI")

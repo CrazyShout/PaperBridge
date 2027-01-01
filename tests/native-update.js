@@ -27,10 +27,16 @@ async function startup() {
     }
     const get = () => manager.getAddonByID(id);
     const before = await get();
-    check(before?.isActive && before.version === spec.start, 'initial-version');
+    // The manager can still update an old build disabled by Zotero itself.
+    // Never treat a deliberate user disable as an upgrade fixture.
+    const blocked = !!spec.incompatibleStart;
+    check(before?.version === spec.start && !before.userDisabled, 'initial-version');
+    check(blocked ? !before.isActive && before.appDisabled && !before.isCompatible :
+      before.isActive && before.isCompatible, 'initial-compatibility');
+    report.blockedBefore = blocked;
     check(manager.updateEnabled && manager.shouldAutoUpdate(before), 'policy');
     const doc = Zotero.getMainWindow().document;
-    check(doc.getElementById('paperbridge-import'), 'missing-onboarding');
+    check(!!doc.getElementById('paperbridge-import') === !blocked, 'initial-menu');
     const file = await Zotero.Attachments.importFromFile({
       file:PathUtils.join(root,'plain.pdf'), libraryID:Zotero.Libraries.userLibraryID, contentType:'application/pdf',
     });
@@ -79,9 +85,12 @@ async function startup() {
     for (let n=0;n<50 && needsMenu && !doc.getElementById('paperbridge-updates');n++) await pause(100);
     const after = await get();
     report.after = after.version;
-    check(after.isActive && after.version === spec.expected, 'final-version');
+    const shouldRun = needsMenu || !blocked;
+    check(after.version === spec.expected && after.isActive === shouldRun &&
+      after.isCompatible === shouldRun && !after.userDisabled, 'final-version');
     check(await hash(installed) === spec.digest, 'installed-bytes');
-    check(doc.getElementById('paperbridge-import') && (!needsMenu || doc.getElementById('paperbridge-updates')), 'final-menu');
+    check(!!doc.getElementById('paperbridge-import') === shouldRun &&
+      (!needsMenu && !blocked || !!doc.getElementById('paperbridge-updates') === shouldRun), 'final-menu');
     check(await IOUtils.readUTF8(sentinel)==='unchanged', 'profile-changed');
     const same = Zotero.Items.getByLibraryAndKey(Zotero.Libraries.userLibraryID, key);
     check(same && await hash(await same.getFilePathAsync())===spec.paper, 'personal-file');

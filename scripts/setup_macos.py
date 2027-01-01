@@ -14,7 +14,7 @@ from provision_profile import discover, group_list, member_port, private_json, p
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_APP = Path("/Applications/Zotero.app")
-BUILDS = {("10.0.11", "20261216160235")}
+BUILDS = {("10.0.11", "20261216160235"), ("11.0", "20261221135807"), ("11.0.1", "20261230132535")}
 HELP = {
     "bad_invitation": "邀请格式不正确，请选择管理员发送的原始邀请文件。",
     "invite_rejected": "邀请已使用、已撤销或成员权限已变更，请联系管理员。",

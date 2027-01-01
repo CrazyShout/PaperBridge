@@ -26,9 +26,17 @@ async function startup({ rootURI, version }, reason) {
   const generation = ++startupGeneration;
   await Zotero.initializationPromise;
   if (generation !== startupGeneration) return;
+  let host;
   try {
-    Services.scriptloader.loadSubScript(rootURI + 'plugin.js', this);
-    const host = {
+    // Only the bundled entry, resolved from Zotero's own install descriptor.
+    if (Zotero.platformMajorVersion >= 153) {
+      Services.scriptloader.loadSubScriptWithOptions(rootURI + 'plugin.js', {
+        target: this, allowUnsafeURL: true,
+      });
+    } else {
+      Services.scriptloader.loadSubScript(rootURI + 'plugin.js', this);
+    }
+    host = {
       Zotero,
       Services,
       IOUtils,
@@ -53,8 +61,19 @@ async function startup({ rootURI, version }, reason) {
   } catch (error) {
     if (error?.code === 'account_changed' && generation === startupGeneration &&
         await waitForMemberLogin(generation, { rootURI, version }).catch(() => false)) return;
-    await controller?.stop().catch(() => {});
+    if (generation !== startupGeneration) return;
+    const failed = controller;
     controller = undefined;
+    await failed?.stop().catch(() => {});
+    if (generation !== startupGeneration) return;
+    if (host && typeof ZGCS !== 'undefined') {
+      controller = ZGCS.recovery?.(host, error);
+      if (controller) {
+        for (const win of Zotero.getMainWindows?.() ?? []) controller.attachWindow(win);
+        stopUpdateChecks = ZGCS.startUpdateChecks?.(host, () =>
+          generation === startupGeneration && !!controller?.updateIdle());
+      }
+    }
     // Do not display raw exceptions. JSON parsing and file errors can contain
     // credentials, sensitive paths or other details from the local profile.
     const text = typeof ZGCS === 'undefined' ? '请检查插件安装包。' : ZGCS.startupMessage(error);

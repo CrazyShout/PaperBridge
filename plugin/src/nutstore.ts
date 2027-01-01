@@ -1,3 +1,4 @@
+import { providerLogin, saveProviderLogin } from './provider-login.ts';
 import { GateError, sameContent, type Identity, type Manifest } from '../../shared/model.ts';
 import { DirectStorage } from './direct-storage.ts';
 import { tokenDigest } from './state.ts';
@@ -6,7 +7,6 @@ import type { Config, Host } from './host.ts';
 import { receivePDF } from './transport.ts';
 
 const BASE = 'https://dav.jianguoyun.com/dav/';
-const ORIGIN = 'chrome://paperbridge';
 const REALM = 'PaperBridge Nutstore WebDAV v1';
 type Account = { user: string; secret: string };
 type Strategy = 'put' | 'move' | 'unique';
@@ -71,18 +71,17 @@ export class Nutstore extends DirectStorage {
       throw new GateError('invalid_identity');
     return BASE + encodeURIComponent(this.folderName) + '/' + name;
   }
-  private entry() {
-    const rows = this.h.Services.logins
-      .findLogins(ORIGIN, null, REALM)
-      .filter((l: any) => l.username === this.binding);
-    if (rows.length > 1) throw new GateError('drive_vault');
-    return rows[0];
-  }
-  private credentials(): Account {
+  private async credentials(required: false): Promise<Account | undefined>;
+  private async credentials(required?: true): Promise<Account>;
+  private async credentials(required = true): Promise<Account | undefined> {
     this.live();
+    const entry = await providerLogin(this.h, REALM, this.binding);
+    this.live();
+    if (!entry) {
+      if (required) throw new GateError('drive_unbound');
+      return;
+    }
     try {
-      const entry = this.entry();
-      if (!entry) throw new GateError('drive_unbound');
       const data = JSON.parse(entry.password);
       return account(data.user, data.secret);
     } catch (e) {
@@ -92,18 +91,7 @@ export class Nutstore extends DirectStorage {
   }
   private async save(pair: Account) {
     this.live();
-    try {
-      const c = this.h.Components;
-      const login = c.classes['@mozilla.org/login-manager/loginInfo;1'].createInstance(
-        c.interfaces.nsILoginInfo,
-      );
-      login.init(ORIGIN, null, REALM, this.binding, JSON.stringify(pair), '', '');
-      const old = this.entry();
-      if (old) this.h.Services.logins.modifyLogin(old, login);
-      else await this.h.Services.logins.addLoginAsync(login);
-    } catch {
-      throw new GateError('drive_vault');
-    }
+    await saveProviderLogin(this.h, REALM, this.binding, pair, () => this.live());
   }
   private async call<T>(
     pair: Account,
@@ -253,8 +241,8 @@ export class Nutstore extends DirectStorage {
   async connect(user: string, password: string) {
     this.live();
     const pair = account(user, password);
-    const prior = this.entry();
-    if (prior && this.credentials().user.toLowerCase() !== user.toLowerCase())
+    const prior = await this.credentials(false);
+    if (prior && prior.user.toLowerCase() !== user.toLowerCase())
       throw new GateError('account_changed');
     this.session = undefined;
     const marker = await this.text(pair, this.marker);
@@ -285,7 +273,7 @@ export class Nutstore extends DirectStorage {
     this.live();
     if (this.connected && !force) return;
     this.session = undefined;
-    const pair = this.credentials();
+    const pair = await this.credentials();
     const mode = await this.check(pair);
     this.ready(mode, pair.user);
   }
@@ -305,7 +293,7 @@ export class Nutstore extends DirectStorage {
     // Use one level only. Accept only an exact filename we can reconstruct on the
     // preconfigured host. Never dereference hrefs or follow a server-provided URL.
     const listing = await this.call(
-      this.credentials(),
+      await this.credentials(),
       'PROPFIND',
       '',
       { Depth: '1', 'Content-Type': 'application/xml; charset=utf-8' },
@@ -357,7 +345,7 @@ export class Nutstore extends DirectStorage {
       this.resolved.set(i.attachmentKey, await this.findUnique(i));
       return expected;
     }
-    await this.call(this.credentials(), 'HEAD', this.leaf(i), {}, undefined, async (r) => {
+    await this.call(await this.credentials(), 'HEAD', this.leaf(i), {}, undefined, async (r) => {
       if (r.status === 404) throw new GateError('not_published');
       if (r.status !== 200) throw new GateError('dav_protocol');
       const n = r.headers.get('Content-Length');
@@ -368,7 +356,7 @@ export class Nutstore extends DirectStorage {
   protected async receive(i: Identity, m: Manifest, target: string, progress?: (p: number) => void) {
     if (!sameContent(this.expected(i), m)) throw new GateError('content_conflict');
     await this.validateConnection();
-    await this.call(this.credentials(), 'GET', this.remoteName(i), {}, undefined, async (r) => {
+    await this.call(await this.credentials(), 'GET', this.remoteName(i), {}, undefined, async (r) => {
       if (r.status === 404) throw new GateError('object_missing');
       if (r.status !== 200) throw new GateError('dav_protocol');
       await receivePDF(this.h, r, m, target, this.config.maxBytes, progress, true);
@@ -386,7 +374,7 @@ export class Nutstore extends DirectStorage {
     if (!sameContent(await files.digest(path), expected)) throw new GateError('source_changing');
     const data = await this.h.Zotero.getMainWindow().File.createFromFileName(path);
     await this.validateConnection(true);
-    const pair = this.credentials();
+    const pair = await this.credentials();
     const mode = this.mode!;
     if (mode !== 'unique' && this.verifiedWrite !== mode) {
       if ((await this.probe(pair)) !== mode) throw new GateError('dav_unsafe');

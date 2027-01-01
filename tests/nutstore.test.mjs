@@ -83,7 +83,7 @@ function harness(t, extras = {}) {
         '@mozilla.org/login-manager/loginInfo;1': {
           createInstance: () => ({
             init(origin, _, realm, username, password) {
-              Object.assign(this, { origin, realm, username, password });
+              Object.assign(this, { origin, httpRealm:realm, username, password });
             },
           }),
         },

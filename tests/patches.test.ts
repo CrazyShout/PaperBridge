@@ -15,3 +15,17 @@ test('disable preserves later wrappers and inherited ownership', () => {
   p.wrap(target, 'f', f => () => f()); const later = () => 'later'; target.f = later;
   p.restore(); assert.equal(target.f, later);
 });
+
+test('a missing or locked hook aborts and pre-existing wrappers are restorable', () => {
+  const original = () => 1;
+  const a = { f: original };
+  const blocked = Object.freeze({ f: original });
+  const patches = new Patches();
+  patches.wrap(a,'f',() => () => 2);
+  assert.equal(a.f(),2);
+  assert.throws(()=>patches.wrap(blocked,'f',f=>f),/host_hook_unavailable/);
+  assert.throws(()=>patches.wrap(a,'absent',f=>f),/host_hook_unavailable/);
+  patches.restore();
+  assert.equal(a.f,original);
+  assert.equal(blocked.f,original);
+});

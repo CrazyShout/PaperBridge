@@ -87,18 +87,28 @@ def run(root, exe, previous, mode):
     if mode not in ("github", "current"):
         server, url, ca = setup_server(root, feed, xpi, mode, hits)
     try:
-        # Older builds point at a placeholder. Only redirect that original
-        # package's feed. The incoming release must be byte-for-byte unmodified.
-        with zipfile.ZipFile(previous) as src, zipfile.ZipFile(test_xpi, "w", zipfile.ZIP_DEFLATED) as dst:
+        # Only redirect the previous package for local HTTPS tests. For a live
+        # feed check both the installed and replacement archives stay identical.
+        original = xpi if mode == "current" else previous
+        with zipfile.ZipFile(original) as src:
             metadata = json.loads(src.read("manifest.json"))
-            assert metadata["applications"]["zotero"]["id"] == ID
+            app = metadata["applications"]["zotero"]
+            assert app["id"] == ID
             start = metadata["version"]
-            metadata["applications"]["zotero"]["update_url"] = url
-            for name in src.namelist():
-                dst.writestr(name, json.dumps(metadata).encode() if name == "manifest.json" else src.read(name))
-        if mode == "current":
-            shutil.copyfile(xpi, test_xpi)
-            start = version
+            if server:
+                app["update_url"] = url
+                with zipfile.ZipFile(test_xpi, "w", zipfile.ZIP_DEFLATED) as dst:
+                    for name in src.namelist():
+                        dst.writestr(name, json.dumps(metadata).encode() if name == "manifest.json" else src.read(name))
+            else:
+                assert app["update_url"] == FEED
+                shutil.copyfile(original, test_xpi)
+                assert digest(original) == digest(test_xpi)
+        ini = exe.parent / "app/application.ini"
+        if not ini.is_file():
+            ini = exe.parent.parent / "Resources/app/application.ini"
+        host = next(line.split("=", 1)[1] for line in ini.read_text().splitlines() if line.startswith("Version="))
+        blocked = app["strict_max_version"] == "10.0.11" and host.startswith("11.")
         observer = "pb-update-test@local.research"
         observer_manifest = json.loads((REPO / "plugin/manifest.json").read_bytes())
         observer_manifest["name"] = "PaperBridge fixture observer"
@@ -109,7 +119,7 @@ def run(root, exe, previous, mode):
             dst.writestr("manifest.json", json.dumps(observer_manifest))
             dst.writestr("bootstrap.js", (REPO / "tests/native-update.js").read_bytes())
         expect_new = mode in ("upgrade", "github", "current")
-        spec = dict(mode=mode, profile=str(profile), url=url, ca=ca, start=start,
+        spec = dict(mode=mode, profile=str(profile), url=url, ca=ca, start=start, incompatibleStart=blocked,
                     expected=version if expect_new else start, digest=digest(xpi if expect_new else test_xpi),
                     paper=digest(root / "plain.pdf"))
         (root / "case.json").write_text(json.dumps(spec))
@@ -126,7 +136,7 @@ def run(root, exe, previous, mode):
             "user_pref(" + json.dumps(k) + ", " + json.dumps(v) + ");\n" for k, v in prefs.items()))
         try:
             subprocess.run([str(exe), "-headless", "-no-remote", "-profile", str(profile)], cwd=exe.parent,
-                           capture_output=True, check=True, timeout=95)
+                           capture_output=True, check=True, timeout=150)
         finally:
             report = root / "report.json"
             result = json.loads(report.read_bytes()) if report.exists() else {}

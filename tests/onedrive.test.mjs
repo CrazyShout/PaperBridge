@@ -41,7 +41,7 @@ function harness(t, extras={}) {
       File:{pathToFile:p=>({isSymlink:()=>false,diskSpaceAvailable:1e9,clone:()=>({path:p,normalize(){}})})},
       getStorageDirectory:()=>({path:'/pilot'})},
     Components:{classes:{
-      '@mozilla.org/login-manager/loginInfo;1':{createInstance:()=>({init(origin,_,realm,username,password){Object.assign(this,{origin,realm,username,password});}})},
+      '@mozilla.org/login-manager/loginInfo;1':{createInstance:()=>({init(origin,_,realm,username,password){Object.assign(this,{origin,httpRealm:realm,username,password});}})},
       '@mozilla.org/security/hash;1':{createInstance:()=>{const h=createHash('sha256');return {init(){},update:b=>h.update(b),finish:()=>h.digest('latin1')};}},
     },interfaces:{}},
     Services:{uuid:{generateUUID:()=>'{'+randomUUID()+'}'},logins:{

@@ -39,8 +39,8 @@ function fixture(t,o={}) {
   };
   const h={
     pluginVersion:m.version,
-    Zotero:{version:'10.0.11',getMainWindow:()=>({AbortController}),uiReadyPromise:o.ready},
-    Services:{prefs:prefsAPI,appinfo:{OS:'Darwin',appBuildID:'20261216160235'},io:{offline:!!o.offline}},
+    Zotero:{version:o.host ?? '10.0.11',getMainWindow:()=>({AbortController}),uiReadyPromise:o.ready},
+    Services:{prefs:prefsAPI,appinfo:{OS:o.os ?? 'Darwin',appBuildID:o.build ?? '20261216160235'},io:{offline:!!o.offline}},
     setTimeout:(fn,ms)=>{timers.set(ms,fn);return ms;},clearTimeout:ms=>timers.delete(ms),
     ChromeUtils:{importESModule:()=>({AddonManager:manager})},
   };
@@ -99,6 +99,22 @@ test('opt-outs and native pending installs apply without changing any user setti
     assert.equal(readHealth(f.header(),Date.now()).automatic,mode);
     assert.equal(lastCheck(f.h).result,o.enabled===false?'never':'available');
     assert.deepEqual([...f.prefs.keys()],o.enabled===false?[]:[key]);
+  }
+});
+test('both supported Zotero generations can use the shared feed, old releases stay scoped',async t=>{
+  for (const [host,os,build] of [
+    ['11.0','Darwin','20261221135807'],
+    ['11.0.1','WINNT','20261230184442'],
+    ['10.0.11','WINNT','20261216210303'],
+  ]) {
+    const f=fixture(t,{host,os,build,offer:'2.0.0'});
+    const stop=await f.run();
+    assert.deepEqual(f.events,['feed','prepare','download','installed']);
+    stop();
+    const legacy=fixture(t,{host,os,build,change:r=>r.applications.zotero.strict_max_version='10.0.11'});
+    const finish=await legacy.run();
+    assert.equal(lastCheck(legacy.h).result,host==='10.0.11'?'current':'incompatible');
+    finish();
   }
 });
 test('background offer installs only the official, compatible upgrade with consent still enabled',async t=>{

@@ -1,10 +1,10 @@
+import { providerLogin, saveProviderLogin } from './provider-login.ts';
 import { GateError } from '../../shared/model.ts';
 import type { Config, Host } from './host.ts';
 
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 const SCOPE = 'https://graph.microsoft.com/Files.ReadWrite offline_access';
 const REALM = 'PaperBridge OneDrive v1';
-const ORIGIN = 'chrome://paperbridge';
 type Credentials = { account: string; refresh: string };
 type Grant = { access: string; until: number };
 export type DriveRequest = <T>(
@@ -50,15 +50,9 @@ export class DriveVault {
     this.binding = [config.profileId, config.expectedUserId, config.storageNamespace,
       config.groupIds[0], config.oneDrive!.tenant, config.oneDrive!.clientId].join('/');
   }
-  private login() {
-    const rows = this.h.Services.logins.findLogins(ORIGIN, null, REALM)
-      .filter((login: any) => login.username === this.binding);
-    if (rows.length > 1) throw new GateError('drive_vault');
-    return rows[0];
-  }
-  load(): Credentials | undefined {
+  async load(): Promise<Credentials | undefined> {
     try {
-      const login = this.login();
+      const login = await providerLogin(this.h, REALM, this.binding);
       if (!login) return;
       const c = JSON.parse(login.password);
       if (typeof c?.account !== 'string' || !c.account || typeof c.refresh !== 'string' || !c.refresh)
@@ -66,15 +60,8 @@ export class DriveVault {
       return c;
     } catch { throw new GateError('drive_vault'); }
   }
-  async save(value: Credentials) {
-    try {
-      const c = this.h.Components;
-      const entry = c.classes['@mozilla.org/login-manager/loginInfo;1'].createInstance(c.interfaces.nsILoginInfo);
-      entry.init(ORIGIN, null, REALM, this.binding, JSON.stringify(value), '', '');
-      const previous = this.login();
-      if (previous) this.h.Services.logins.modifyLogin(previous, entry);
-      else await this.h.Services.logins.addLoginAsync(entry);
-    } catch { throw new GateError('drive_vault'); }
+  save(value: Credentials, live: () => void) {
+    return saveProviderLogin(this.h, REALM, this.binding, value, live);
   }
 }
 
@@ -130,13 +117,14 @@ export class DriveAuth {
       throw new GateError('drive_missing');
     if (previous && previous.account !== drive.id) throw new GateError('account_changed');
     this.check();
-    await this.vault.save({account:drive.id, refresh});
+    await this.vault.save({account:drive.id, refresh}, () => this.check());
     this.check();
     this.grant = { access, until: Date.now() + Math.min(reply.expires_in, 86400) * 1000 };
     return this.grant;
   }
   private async refresh() {
-    const c = this.vault.load();
+    const c = await this.vault.load();
+    this.check();
     if (!c) throw new GateError('needs_auth');
     return this.accept(await this.post('token', {
       grant_type: 'refresh_token', refresh_token: c.refresh, scope: SCOPE,
@@ -154,7 +142,8 @@ export class DriveAuth {
     if (this.grant?.access === access) this.grant = undefined;
   }
   private async device(show: (code: string) => void) {
-    const previous = this.vault.load();
+    const previous = await this.vault.load();
+    this.check();
     const d = await this.post('devicecode', { scope: SCOPE });
     if (d.error || typeof d.user_code !== 'string' || !/^[A-Z0-9-]{5,24}$/i.test(d.user_code) ||
         typeof d.device_code !== 'string' || !d.device_code || !Number.isSafeInteger(d.expires_in))

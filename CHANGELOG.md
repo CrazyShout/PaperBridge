@@ -1,5 +1,13 @@
 # PaperBridge changes
 
+## 0.21.1 · Zotero 11 compatibility
+
+- Restore existing installations disabled after updating Zotero to 11. The same XPI works on macOS and Windows x64. Keep the current profile, group approval and pending work.
+- Allow compatible stable updates from 10.0.11 through 11.x. Check the actual storage, library, reader, file, account and window interfaces at startup. Clearly distinguish a tested build from one passing local checks.
+- If a required interface is missing, leave transfer hooks off and offer diagnostics and update controls. Warn about an out-of-range host update when the desktop updater reports it.
+- Handle reader-only windows in Zotero 11. Use the new script loader for the bundled entry point and asynchronous login storage for optional direct providers.
+- No server migration, new permission or minimum client rule is required.
+
 ## 0.21.0 · One group total for paper progress
 
 - Use a server count of distinct live papers with a published PDF. A new publication updates the group even when a device is offline.

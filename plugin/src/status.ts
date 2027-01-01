@@ -62,6 +62,7 @@ const messages: Record<string, string> = {
   drive_full: 'OneDrive 容量不足，请联系共享目录所有者。',
   invalid_state: '本地任务或清单未通过校验，请保留数据目录和备份，交由管理员核对。',
   not_isolated_profile: '请从原来的独立目录启动，核对配置和数据目录是否配套。',
+  host_hook_unavailable: 'Zotero 接口已变更，PaperBridge 已暂停群组附件传输。请在「工具 → 插件」检查更新。',
   unsupported_build: '此 Zotero 构建尚未通过验证。请先在「工具 → 插件」中检查兼容更新，确认群组文件同步设置。',
   waiting_metadata: '等待 Zotero 同步条目，请确认账号已登录。',
   not_published: '附件尚未发布，已等待补传。请让添加者在有原件的电脑上同步 Zotero。',

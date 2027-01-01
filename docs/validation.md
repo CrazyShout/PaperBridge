@@ -2,6 +2,14 @@
 
 Versions 0.12 through 0.21 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
 
+## Zotero 11 upgrade in 0.21.1
+
+On macOS and Windows 11 x64, the 0.21.0 package was inactive on Zotero 11.0 and 11.0.1. The same signed hosts loaded the unmodified public 0.21.1 XPI and exposed the connection and update menus. Zotero 10.0.11 remained usable. See the [native matrix](supported-builds.md).
+
+A disposable session on each host ran the compiled plugin with a fixture bootstrap. Each 11.x run passed 174 daily checks and 21 component cases, including the active library tab and a window initially containing only a reader. Each 10.0.11 run passed 167 daily checks and 20 component cases. Substituting later version metadata and removing a storage hook tested both continued operation and the update-only fallback. These substitutions simulate future releases. The optional direct-provider Mac test used the native login manager and a simulated Graph service.
+
+In a separate trial, existing test accounts on the two desktops used isolated copies of their test data and their existing service authorizations. Each went from Zotero 10.0.11 with PaperBridge 0.21.0 to Zotero 11.0.1 with the disabled plugin. Installing the public 0.21.1 XPI in place and restarting restored access without another approval. Each fetched a missing PDF from the test service, verified a 13-page document in the native reader and verified the hashes of five test files. No new upload was requested. This trial exercised the read path and retained credentials. It did not repeat a production migration, account sign-in or a new cloud upload.
+
 ## Shared paper totals in 0.21.0
 
 In a separate group record the initial paper and publication totals. Publish one PDF under a new parent while another device is offline. Read the changed group total with the old device report. Allow the receiver to acknowledge the attachment feed before syncing Zotero, then sync metadata alone, then open the file. Check three separate changes in the directory, recognized rows and available PDFs. Verify the downloaded bytes and repeat in the opposite direction.

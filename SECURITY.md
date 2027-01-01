@@ -1,6 +1,6 @@
 # Security and private reports
 
-This development build is intended for private or explicitly configured closed-membership groups with a trusted host operator. The plugin uses privileged Zotero interfaces. Verify the package and exact runtime build. Back up the profile and use a private operating-system account. Versions 0.12 through 0.19 support the current Zotero profile. While active, it suspends native file transfers only in the one bound group. Unsupported file types in that group stay local. Disabling or uninstalling restores the original behavior, including any existing native upload settings.
+This development build is intended for private or explicitly configured closed-membership groups with a trusted host operator. The plugin uses privileged Zotero interfaces. Verify the package and check the [tested hosts and compatibility limits](docs/supported-builds.md). Back up the profile and use a private operating-system account. From 0.12 onward the plugin supports the current Zotero profile. While active, it suspends native file transfers only in the one bound group. Unsupported file types in that group stay local. Disabling or uninstalling restores the original behavior, including any existing native upload settings.
 
 ## Per-release requirements
 

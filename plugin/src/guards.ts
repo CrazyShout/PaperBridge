@@ -2,7 +2,7 @@ import { GateError } from '../../shared/model.ts';
 import { Patches } from './patches.ts';
 import type { Controller } from './main.ts';
 
-// The version-pinned Zotero adapter lives here. Shutdown unwinds only wrappers
+// Install the adapter after the runtime check. Shutdown unwinds only wrappers
 // that still belong to this controller, preserving subsequently loaded add-ons.
 export class ZoteroGuards {
   private patches = new Patches();
@@ -277,19 +277,24 @@ export class ZoteroGuards {
     }
     // Closed reader tabs can be collected without waiting for plugin shutdown.
     const patches = new Patches();
-    this.readerPatches.set(reader, patches);
     const c = this.controller;
-    for (const method of ['reload', '_getData']) {
-      patches.wrap(
-        reader,
-        method,
-        (original) =>
-          async function (this: any, ...args: any[]) {
-            const item = c.h.Zotero.Items.get(this.itemID);
-            if (c.isRunning && c.managed(item)) await c.verify(item);
-            return original.apply(this, args);
-          },
-      );
+    try {
+      for (const method of ['reload', '_getData']) {
+        patches.wrap(
+          reader,
+          method,
+          (original) =>
+            async function (this: any, ...args: any[]) {
+              const item = c.h.Zotero.Items.get(this.itemID);
+              if (c.isRunning && c.managed(item)) await c.verify(item);
+              return original.apply(this, args);
+            },
+        );
+      }
+      this.readerPatches.set(reader, patches);
+    } catch (error) {
+      patches.restore();
+      throw error;
     }
   }
   async mergePreservingAttachments(master: any, others: any[], merge: () => any) {

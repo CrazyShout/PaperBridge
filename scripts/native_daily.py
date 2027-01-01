@@ -48,7 +48,9 @@ def run(executable, root):
                    cwd=executable.parent, capture_output=True, check=True, timeout=90)
     report = json.loads((root / "native.json").read_bytes())
     print(json.dumps(report))
-    expected = {"status-member-no-admin", "status-technical-details", "status-cleared-on-account-change",
+    expected = {"later-build-onboarding", "missing-hook-detected", "recovery-ui-only", "recovery-cleanup",
+                "later-build-resumes-binding", "later-build-preserves-journal", "later-build-shutdown",
+                "status-member-no-admin", "status-technical-details", "status-cleared-on-account-change",
                 "status-exact-filename-without-query", "setup-layout-transfers", "status-role-rechecked",
                 "status-opens-live-gap", "status-cleared-after-resolution", "status-opens-approved",
                 "device-column-alignment", "narrow-visible-metric-labels", "publication-columns",
@@ -64,7 +66,10 @@ def run(executable, root):
                 "reminder-cancel", "reminder-rejects-unverified-package", "reminder-one-device-only",
                 "directory-refresh-by-device", "independent-details-and-roles", "details-no-write",
                 "release-requirement", "optional-no-forced-dialog", "earlier-wrapper-restored"}
-    if (report.get("result") != "pass" or len(report.get("checks", [])) < 153 or
+    if report.get("version", "").startswith("11."):
+        expected |= {"second-library-loaded", "second-library-selected", "publish-only-active-library",
+                     "first-library-still-private", "one-menu-per-window"}
+    if (report.get("result") != "pass" or len(report.get("checks", [])) < 167 or
             not expected.issubset(report["checks"])):
         raise RuntimeError("Incomplete native checks")
 

@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "PaperBridge",
-  "version": "0.21.0",
+  "version": "0.21.1",
   "description": "Share new attachments in a selected Zotero group with administrator-managed uploads and on-demand downloads.",
   "author": "PaperBridge contributors",
   "applications": {
@@ -9,7 +9,7 @@
       "id": "paperbridge@local.research",
       "update_url": "https://github.com/CrazyShout/PaperBridge/releases/latest/download/updates.json",
       "strict_min_version": "10.0.11",
-      "strict_max_version": "10.0.11"
+      "strict_max_version": "11.*"
     }
   },
   "icons": {
