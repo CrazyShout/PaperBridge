@@ -1,6 +1,10 @@
 # Verification scope
 
-Versions 0.12 through 0.21 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
+Versions 0.12 through 0.22 support existing profiles with a trusted group. The 0.11 results below apply to the earlier isolated launchers. Review [supported builds](supported-builds.md) before installing. The exact platform and build matter because the plugin uses internal desktop interfaces.
+
+## Account recovery and roles in 0.22.0
+
+The desktop tests use signed-out, disposable profiles and synthetic users. They exercise the actual plugin bundle, key generation, loopback callback, permission controls, reader isolation, role changes, confirmation cancellation and layouts at four widths. Browser navigation, the provider's reply and the SSH peer are simulated in these native cases. Separate tests exercise the real service, SQLite, device allowlist, role changes during publication and account withdrawal. A separate Mac exercise verified an identity-only response from Zotero with a local test service. That result covers identity exchange, not any particular deployment or member.
 
 ## Zotero 11 upgrade in 0.21.1
 

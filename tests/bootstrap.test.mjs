@@ -99,7 +99,7 @@ test('failure while attaching a window unwinds active guards exactly once', asyn
   assert.equal(stops, 1);
 });
 
-test('invitation waits for desktop sign-in and only attaches the matching account', async () => {
+for (const daily of [false,true]) test((daily?'daily binding':'invitation')+' waits for desktop sign-in and only attaches the matching account', async () => {
   for (const branch of ['match', 'wrong', 'shutdown']) {
     let id = false,
       attaches = 0,
@@ -120,7 +120,12 @@ test('invitation waits for desktop sign-in and only attaches the matching accoun
     realm.Zotero.Profile = { dir: '/test' };
     realm.Zotero.Users = { getCurrentUserID: () => id };
     realm.PathUtils.join = (...args) => args.join('/');
-    realm.IOUtils.readJSON = async () => ({ relay: {}, expectedUserId: '8' });
+    realm.IOUtils.exists=async file=>daily && file==='/test/paperbridge/binding.json';
+    realm.IOUtils.readJSON = async file => {
+      assert.equal(file,'/test/group-cloud-sync.json');
+      if (daily) throw Error('missing legacy file');
+      return { relay: {}, expectedUserId: '8' };
+    };
     await realm.startup({ rootURI: 'resource://test/' });
     assert.equal(notices.length, 0);
     assert.equal(queue.length, 1);

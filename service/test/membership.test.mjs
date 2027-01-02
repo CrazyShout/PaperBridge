@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID, randomBytes } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Store } from '../store.mjs';
@@ -14,7 +14,7 @@ import { ZoteroAuthority } from '../zotero.mjs';
 
 const pub = () => 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI' + randomBytes(32).toString('base64').slice(0, 43);
 const secret = () => randomBytes(32).toString('hex');
-async function fixture(t, backend = {}) {
+async function fixture(t, backend = {}, identity) {
   const config = {
     stateDir: await mkdtemp(path.join(tmpdir(), 'pb-approvals-')),
     storageNamespace: 'unit_test_ns',
@@ -34,6 +34,11 @@ async function fixture(t, backend = {}) {
       sshPort: 22,
     },
   };
+  if (identity) {
+    config.zoteroOAuthFile = path.join(config.stateDir, 'oauth.local.json');
+    await writeFile(config.zoteroOAuthFile, JSON.stringify({ clientKey: secret(), clientSecret: secret() }),
+      { mode: 0o600, flag: 'wx' });
+  }
   const s = await Store.open(config);
   const sponsor = s.addSession('unit_grant', ['123'], true, '7'),
     owner = s.renewalTarget(sponsor.token).owner;
@@ -67,7 +72,8 @@ async function fixture(t, backend = {}) {
             },
       ),
   });
-  const run = () => startService(config, { authority, backend });
+  const run = () => startService(config, { authority, backend, identityFetch: identity?.fetch,
+    memoryProbe: identity ? ()=>identity.memory ?? 100*1024*1024 : undefined });
   const running = await run();
   let current = running;
   t.after(async () => {
@@ -81,7 +87,7 @@ async function fixture(t, backend = {}) {
       body: data ? JSON.stringify(data) : undefined,
     });
     const json = await result.json();
-    assert.equal(result.status, expected, route + ' ' + JSON.stringify(json));
+    assert.equal(result.status, expected, route + ' ' + (json.error || json.kind || 'response'));
     return json;
   };
   const manage = (token, payload, status) => http('manage', token, payload, status);
@@ -128,7 +134,7 @@ async function fixture(t, backend = {}) {
     admin,
     config,
     state,
-    db: running.store.db,
+    get db() { return current.store.db; },
     port: running.port,
     manage,
     http,
@@ -1061,4 +1067,795 @@ test('admin revocation during a shared paper refresh prevents the response and t
   };
   await f.http('manage',c.token,{action:'list'},401,{...statsHeaders,'X-PaperBridge-Papers':'1'});
   assert.equal(f.db.prepare('SELECT COUNT(*) n FROM group_papers').get().n,0);
+});
+
+// The temporary request secret is known only by this simulated Zotero and
+// the server. No personal library or desktop sync API is involved.
+async function accountFixture(t) {
+  const provider = { user: '8', requestCount: 0, exchangeCount: 0, verifier: secret() };
+  provider.fetch = async (url, options) => {
+    assert.equal(options.method, 'POST');
+    assert.equal(options.redirect, 'error');
+    const fields = new URLSearchParams(options.body);
+    assert.equal(fields.get('oauth_signature_method'), 'HMAC-SHA1');
+    assert.ok(fields.get('oauth_signature'));
+    if (url === 'https://www.zotero.org/oauth/request') {
+      provider.requestCount++;
+      assert.equal(fields.get('oauth_callback'), 'http://127.0.0.1:43119/paperbridge/zotero');
+      return new Response(
+        new URLSearchParams({
+          oauth_callback_confirmed: 'true',
+          oauth_token: secret(),
+          oauth_token_secret: secret(),
+        }),
+      );
+    }
+    assert.equal(url, 'https://www.zotero.org/oauth/access');
+    provider.exchangeCount++;
+    if (fields.get('oauth_verifier') !== provider.verifier) return new Response('', { status: 401 });
+    await provider.onAccess?.();
+    return new Response(new URLSearchParams({ userID: provider.user }));
+  };
+  const f = await fixture(t, {}, provider);
+  const input = (c) => {
+    const { name, email, ...request } = c.input;
+    return request;
+  };
+  const begin = async (c, expected = 200, extra = {}) => {
+    const r = await f.http('receipt', c.receipt, { ...input(c), action: 'account-start', ...extra }, expected);
+    if (expected !== 200) return r;
+    assert.equal(r.kind, 'paperbridge-identity-v1');
+    assert.deepEqual(Object.keys(r).sort(), ['kind', 'oauthToken', 'requestId']);
+    assert.equal(r.requestId, c.requestId);
+    return r.oauthToken;
+  };
+  const finish = (c, oauthToken, expected = 200, extra = {}) =>
+    f.http(
+      'receipt',
+      c.receipt,
+      { ...input(c), action: 'account-finish', oauthToken, verifier: provider.verifier, ...extra },
+      expected,
+    );
+  const decision = (action, c, expected = 200, actor = f.admin) =>
+    f.manage(actor, { action, id: c.requestId }, expected);
+  const approve = async (c) => {
+    await c.apply();
+    await c.decide();
+    return c;
+  };
+  return {
+    ...f,
+    get db() {
+      return f.db;
+    },
+    provider,
+    begin,
+    finish,
+    decision,
+    approve,
+  };
+}
+
+test('account recovery: an approved account changes devices without a new approval, even after restart', async (t) => {
+  const f = await accountFixture(t),
+    old = await f.approve(f.client()),
+    next = f.client();
+  await f.restart();
+  const ticket = await f.begin(next);
+  assert.equal((await f.http('session', f.admin)).membership.pending, 0);
+  await f.http('session', next.token, undefined, 401);
+  const r = await f.finish(next, ticket);
+  assert.equal(r.status, 'approved');
+  assert.equal(r.role, 'member');
+  assert.equal((await f.http('session', next.token)).membership.deviceId, next.requestId);
+  assert.equal((await f.http('session', old.token)).membership.deviceId, old.requestId);
+  assert.equal((await f.http('session', f.admin)).membership.pending, 0);
+  const list = await f.manage(f.admin, { action: 'list' });
+  assert.equal(list.accountRecovery, 1);
+  assert.equal(list.items.find((i) => i.id === next.requestId).viaAccount, true);
+  assert.equal(list.items.filter((i) => i.status === 'approved').length, 2);
+  assert.equal(f.provider.exchangeCount, 1);
+  assert.equal(JSON.stringify(list).includes(ticket), false);
+  assert.equal(JSON.stringify(list).includes(f.provider.verifier), false);
+  await f.restart();
+  assert.equal((await next.status()).role, 'member');
+  assert.equal((await f.http('session', next.token)).groups[0].write, true);
+});
+
+test('account recovery: a pending older plugin request is adopted only on proof for this device', async (t) => {
+  const f = await accountFixture(t),
+    old = await f.approve(f.client()),
+    next = f.client();
+  await next.apply(200, { name: 'Different name', email: 'different@example.org' });
+  assert.equal((await f.http('session', f.admin)).membership.pending, 1);
+  f.provider.user = '9';
+  await f.finish(next, await f.begin(next), 403);
+  assert.equal((await next.status()).status, 'pending');
+  await f.http('session', next.token, undefined, 401);
+  f.provider.user = '8';
+  const result = await f.finish(next, await f.begin(next));
+  assert.equal(result.status, 'approved');
+  assert.equal((await f.http('session', f.admin)).membership.pending, 0);
+  assert.equal(
+    (await f.manage(f.admin, { action: 'list' })).items.find((i) => i.id === next.requestId).email,
+    old.input.email,
+  );
+  await next.decide('approve', 409);
+});
+
+test('account recovery: a user ID, contact address or self-declared role never counts as proof', async (t) => {
+  const f = await accountFixture(t),
+    next = f.client();
+  await f.finish(next, await f.begin(next), 404);
+  assert.equal((await f.manage(f.admin, { action: 'list' })).items.length, 0);
+  await next.apply();
+  await next.decide('approve', 200, f.admin, { role: 'reader' });
+  const imposter = f.client(),
+    ticket = await f.begin(imposter);
+  await f.finish(imposter, ticket, 403, { verifier: secret() });
+  await f.finish(imposter, ticket, 403);
+  const other = f.client();
+  assert.equal((await f.finish(other, await f.begin(other))).role, 'reader');
+  assert.equal((await f.http('session', other.token)).groups[0].write, false);
+  await f.manage(other.token, { action: 'list' }, 403);
+  await f.begin(f.client('8', 'admin'), 403);
+  await f.begin(f.client(), 400, { email: 'member@example.org' });
+  await f.begin(f.client(), 403, { siteId: randomUUID() });
+  await f.begin(f.client(), 403, { groupId: '456' });
+  await f.http('session', imposter.token, undefined, 401);
+});
+
+test('account recovery: enabling the feature migrates approved applications only, no code or second review', async (t) => {
+  const f = await accountFixture(t);
+  const file = f.config.zoteroOAuthFile;
+  delete f.config.zoteroOAuthFile;
+  await f.restart();
+  const old = await f.approve(f.client()),
+    denied = await f.approve(f.client('9')),
+    pending = f.client('10');
+  await denied.decide('revoke');
+  await pending.apply();
+  await f.begin(f.client(), 404);
+  const list = await f.manage(f.admin, { action: 'list' });
+  assert.ok(!Object.hasOwn(list, 'accountRecovery'));
+  assert.ok(!list.items.some((d) => Object.hasOwn(d, 'accountId')));
+  assert.equal(f.provider.requestCount, 0);
+  f.config.zoteroOAuthFile = file;
+  await f.restart();
+  const next = f.client();
+  assert.equal((await f.finish(next, await f.begin(next))).role, 'member');
+  assert.equal((await old.status()).status, 'approved');
+  for (const id of ['9', '10', '11']) {
+    f.provider.user = id;
+    const unknown = f.client(id);
+    await f.finish(unknown, await f.begin(unknown), 404);
+    await f.http('session', unknown.token, undefined, 401);
+  }
+  assert.equal((await pending.status()).status, 'pending');
+  assert.equal((await denied.status()).status, 'revoked');
+});
+
+test('account recovery: remove-device preserves a dormant approval, revoke-account blocks all sessions and retries', async (t) => {
+  const f = await accountFixture(t),
+    old = await f.approve(f.client()),
+    next = f.client();
+  const account = (await f.manage(f.admin, { action: 'list' })).items[0].accountId;
+  await f.decision('remove-device', old);
+  await f.http('session', old.token, undefined, 401);
+  await f.restart();
+  const { inactiveAccounts } = await f.manage(f.admin, { action: 'list' });
+  assert.equal(inactiveAccounts.length, 1);
+  assert.equal(inactiveAccounts[0].id, account);
+  const grant = await f.finish(next, await f.begin(next));
+  assert.equal(grant.role, 'member');
+  const also = f.client(),
+    pending = f.client(),
+    waiting = f.client();
+  await f.finish(also, await f.begin(also));
+  await pending.apply();
+  const current = await f.begin(waiting);
+  await f.manage(next.token, { action: 'revoke-account', id: account }, 403);
+  await f.manage(f.admin, { action: 'revoke-account', id: account });
+  assert.equal((await f.manage(f.admin, { action: 'list' })).items.length, 0);
+  assert.equal((await pending.status()).status, 'rejected');
+  for (const d of [old, next, also]) {
+    await f.http('session', d.token, undefined, 401);
+    assert.equal((await d.status()).status, 'revoked');
+  }
+  await f.finish(waiting, current, 404);
+  await f.restart();
+  await f.finish(waiting, await f.begin(waiting), 404);
+  const newGrant = await f.approve(f.client());
+  const nextAccount = (await f.manage(f.admin, { action: 'list' })).items[0].accountId;
+  assert.notEqual(nextAccount, account);
+  await f.manage(f.admin, { action: 'revoke-account', id: account }, 403);
+  assert.equal((await newGrant.status()).status, 'approved');
+  assert.equal(
+    f.db.prepare("SELECT count(*) AS n FROM applications WHERE status='revoked' AND contact<>''").get().n,
+    0,
+  );
+});
+
+test('account recovery: pinned owner and delegated administrator never transfer management to a new machine', async (t) => {
+  const f = await accountFixture(t),
+    manager = await f.approve(f.client('8', 'admin')),
+    another = await f.approve(f.client('9', 'admin'));
+  const read = f.client(),
+    member = await f.approve(f.client('10'));
+  assert.equal((await f.finish(read, await f.begin(read))).role, 'member');
+  await f.manage(read.token, { action: 'list' }, 403);
+  f.provider.user = '7';
+  const owner = f.client('7');
+  assert.equal((await f.finish(owner, await f.begin(owner))).role, 'member');
+  await f.manage(owner.token, { action: 'profile' }, 403);
+  const view = (await f.manage(f.admin, { action: 'list' })).items;
+  const adminAccount = view.find((d) => d.id === manager.requestId).accountId;
+  const ordinaryAccount = view.find((d) => d.id === member.requestId).accountId;
+  const mine = (await f.manage(another.token, { action: 'list' })).items;
+  assert.equal(mine.find((d) => d.id === read.requestId)?.accountId, undefined);
+  await f.manage(manager.token, { action: 'revoke-account', id: adminAccount }, 403);
+  await f.manage(another.token, { action: 'revoke-account', id: adminAccount }, 403);
+  await f.manage(another.token, { action: 'revoke-account', id: ordinaryAccount });
+  await f.http('session', member.token, undefined, 401);
+  await f.manage(f.admin, { action: 'revoke-account', id: adminAccount });
+  await f.http('session', manager.token, undefined, 401);
+  await f.http('session', read.token, undefined, 401);
+  assert.equal((await f.http('session', f.admin)).membership.role, 'owner');
+});
+
+test('account recovery: token and proof are tied to the request, receipt, account, role and device, with no manual fallback', async (t) => {
+  const f = await accountFixture(t),
+    old = await f.approve(f.client()),
+    next = f.client(),
+    other = f.client();
+  const token = await f.begin(next);
+  await f.finish(other, token, 403);
+  for (const bad of [
+    { userId: '9' },
+    { requested: 'reader' },
+    { device: pub() },
+    { bearerHash: secret() },
+    { requestId: randomUUID() },
+  ])
+    await f.finish(next, token, 403, bad);
+  await f.finish({ ...next, receipt: secret() }, token, 403);
+  assert.equal(f.provider.exchangeCount, 0);
+  const good = await f.finish(next, token);
+  assert.equal(good.status, 'approved');
+  assert.deepEqual(await f.finish(next, token), good);
+  assert.equal(f.provider.exchangeCount, 1);
+  await f.finish(other, token, 403);
+  assert.equal((await f.http('session', f.admin)).membership.pending, 0);
+  const clash = f.client();
+  clash.input.device = old.input.device;
+  await f.finish(clash, await f.begin(clash), 409);
+  await f.http('session', clash.token, undefined, 401);
+  const unmatched = f.client(),
+    tk = await f.begin(unmatched);
+  await f.restart();
+  await f.finish(unmatched, tk, 403);
+  await f.http('session', unmatched.token, undefined, 401);
+});
+
+test('account recovery: cancel, rejection, membership loss, stale identity, policy and revocation during OAuth win', async (t) => {
+  const f = await accountFixture(t),
+    old = await f.approve(f.client()),
+    pending = f.client();
+  await pending.apply();
+  const ticket = await f.begin(pending);
+  await pending.status('cancel');
+  await f.finish(pending, ticket, 409);
+  const rejected = f.client();
+  await rejected.apply();
+  const denied = await f.begin(rejected);
+  await rejected.decide('reject');
+  await f.finish(rejected, denied, 409);
+  const next = f.client();
+  f.state.members = [];
+  await f.finish(next, await f.begin(next), 403);
+  f.state.members = [8];
+  f.state.editing = 'admins';
+  const limited = f.client();
+  await f.finish(limited, await f.begin(limited));
+  assert.equal((await f.http('session', limited.token)).groups[0].write, false);
+  f.state.editing = 'members';
+  const a = (await f.manage(f.admin, { action: 'list' })).items[0].accountId;
+  const stale = await f.begin(next);
+  await f.manage(f.admin, { action: 'revoke-account', id: a });
+  const again = await f.approve(f.client());
+  await f.finish(next, stale, 403);
+  const b = (await f.manage(f.admin, { action: 'list' })).items[0].accountId;
+  f.provider.onAccess = () => f.manage(f.admin, { action: 'revoke-account', id: b });
+  await f.finish(next, await f.begin(next), 404);
+  f.provider.onAccess = null;
+  for (const c of [next, old, again]) await f.http('session', c.token, undefined, 401);
+  await f.approve(f.client());
+  const version = await f.begin(next);
+  await f.http('manage', f.admin, release(), 200, buildHeader('0.19.1'));
+  await f.finish(next, version, 426);
+});
+
+test('account recovery: revocation during the final Zotero check cannot create a replacement', async (t) => {
+  const f = await accountFixture(t),
+    old = await f.approve(f.client()),
+    next = f.client();
+  const account = (await f.manage(f.admin, { action: 'list' })).items[0].accountId;
+  const authorize = f.authority.inspect.bind(f.authority);
+  f.authority.inspect = async (...args) => {
+    const result = await authorize(...args);
+    if (args[5]?.recipient === '8') await f.manage(f.admin, { action: 'revoke-account', id: account });
+    return result;
+  };
+  await f.finish(next, await f.begin(next), 403);
+  assert.equal((await f.manage(f.admin, { action: 'list' })).items.length, 0);
+  for (const c of [old, next]) await f.http('session', c.token, undefined, 401);
+});
+
+test('account recovery: old reviewers can still revoke the last device without leaving a grant', async (t) => {
+  const f = await accountFixture(t),
+    old = await f.approve(f.client()),
+    next = f.client();
+  await old.decide('revoke');
+  await f.restart();
+  await f.finish(next, await f.begin(next), 404);
+  await f.http('session', next.token, undefined, 401);
+});
+
+test('account recovery: owner may retire their replacement device but stays pinned and cannot self-approve', async (t) => {
+  const f = await accountFixture(t),
+    manager = await f.approve(f.client('8', 'admin'));
+  f.provider.user = '7';
+  const extra = f.client('7'),
+    untrusted = f.client('7');
+  await f.finish(extra, await f.begin(extra));
+  await untrusted.apply();
+  await untrusted.decide('approve', 403);
+  await untrusted.decide('approve', 403, manager.token);
+  await f.decision('remove-device', extra, 403, manager.token);
+  const row = (await f.manage(f.admin, { action: 'list' })).items.find((d) => d.id === extra.requestId);
+  assert.ok(row.self && row.mayRemoveSelfDevice && !row.accountId);
+  await f.decision('remove-device', extra);
+  await f.http('session', extra.token, undefined, 401);
+  await f.decision('remove-device', { requestId: f.config.membership.adminDevice }, 403);
+  assert.equal((await f.http('session', f.admin)).membership.role, 'owner');
+});
+
+test('account recovery: retrying after a disabled service or old pending denial cannot bypass a revoked approval', async (t) => {
+  const f = await accountFixture(t),
+    old = await f.approve(f.client()),
+    next = f.client();
+  const current = await f.manage(f.admin, { action: 'list' }),
+    grant = current.items[0].accountId;
+  await next.apply();
+  const duplicate = (await f.manage(f.admin, { action: 'list' })).items.find((i) => i.id === next.requestId);
+  assert.equal(duplicate.previouslyApproved, true);
+  assert.equal(duplicate.accountId, undefined);
+  await f.manage(f.admin, { action: 'revoke-account', id: grant });
+  const settings = f.config.zoteroOAuthFile;
+  delete f.config.zoteroOAuthFile;
+  await f.restart();
+  const legacy = await f.approve(f.client('9'));
+  await old.status('status');
+  f.config.zoteroOAuthFile = settings;
+  await f.restart();
+  const probe = f.client();
+  await f.finish(probe, await f.begin(probe), 404);
+  assert.equal((await next.status()).status, 'rejected');
+  assert.equal((await legacy.status()).status, 'approved');
+});
+
+test('account recovery: little memory defers new sign-ins without blocking existing sessions or management', async (t) => {
+  const f = await accountFixture(t),
+    old = await f.approve(f.client()),
+    next = f.client();
+  f.provider.memory = 9 * 1024 * 1024;
+  f.config.lowMemory = true;
+  await f.begin(next, 503);
+  assert.equal(f.provider.requestCount, 0);
+  assert.equal((await old.status()).status, 'approved');
+  assert.equal((await f.manage(f.admin, { action: 'list' })).items.length, 1);
+  f.provider.memory = 48 * 1024 * 1024;
+  const token = await f.begin(next);
+  f.provider.memory = 0;
+  await f.finish(next, token, 503);
+  assert.equal(f.provider.exchangeCount, 0);
+  f.provider.memory = 48 * 1024 * 1024;
+  assert.equal((await f.finish(next, token)).status, 'approved');
+});
+
+test('account recovery: operator withdrawal of the last active device does not leave an automatic grant', async (t) => {
+  const { revoke } = await import('../invite.mjs');
+  const f = await accountFixture(t),
+    old = await f.approve(f.client()),
+    next = f.client();
+  await revoke(f.config, old.requestId);
+  await f.restart();
+  await f.finish(next, await f.begin(next), 404);
+  await f.http('session', old.token, undefined, 401);
+});
+
+test('account recovery: prior authentication never migrates to an unrelated site', async (t) => {
+  const f = await accountFixture(t),
+    old = await f.approve(f.client()),
+    next = f.client();
+  const original = f.config.membership.siteId;
+  f.config.membership.siteId = randomUUID();
+  await f.restart();
+  const other = f.client();
+  await f.finish(other, await f.begin(other), 404);
+  assert.equal((await f.manage(f.admin, { action: 'list' })).items.length, 0);
+  f.config.membership.siteId = original;
+  await f.restart();
+  assert.equal((await old.status()).status, 'approved');
+  assert.equal((await f.finish(next, await f.begin(next))).role, 'member');
+});
+
+test('device admin: only the pinned owner can confirm one already recovered administrator device', async t => {
+  const f = await accountFixture(t);
+  const old = await f.approve(f.client('8','admin'));
+  const other = await f.approve(f.client('9','admin'));
+  const next = f.client(), spare = f.client();
+  for (const c of [next, spare]) {
+    assert.equal((await f.finish(c, await f.begin(c))).role,'member');
+    const session = await f.http('session', c.token);
+    assert.equal(session.membership.adminEligible, true);
+    await f.manage(c.token, {action:'list'},403);
+  }
+  const row = async () => (await f.manage(f.admin,{action:'list'})).items.find(r=>r.id===next.requestId);
+  assert.ok(!(await row()).adminChallenge);
+  const ticket = await f.manage(next.token,{action:'admin-code'});
+  assert.match(ticket.code,/^[A-F0-9]{10}$/);
+  assert.ok(ticket.until > Date.now() && ticket.until <= Date.now()+300000);
+  assert.ok((await row()).adminChallenge);
+  assert.ok(!JSON.stringify(await row()).includes(ticket.code));
+  const decide={action:'confirm-admin',id:next.requestId,code:ticket.code};
+  for (const who of [old.token, other.token, next.token, spare.token]) await f.manage(who,decide,403);
+  await f.manage(f.admin,{...decide,id:spare.requestId},409);
+  await f.manage(f.admin,{...decide,code:ticket.code==='1111111111'?'2222222222':'1111111111'},400);
+  await f.manage(f.admin,decide);
+  await f.manage(f.admin,decide,403);
+  assert.equal((await f.http('session',spare.token)).membership.role,'member');
+  assert.equal((await f.http('session',next.token)).membership.role,'admin');
+  assert.ok(!(await row()).adminChallenge);
+  assert.ok((await row()).viaAccount);
+  assert.ok(!(await f.manage(other.token,{action:'list'})).items.some(r=>r.id===next.requestId));
+  await f.restart();
+  assert.equal((await f.manage(next.token,{action:'list'})).role,'admin');
+  await f.manage(next.token,{action:'profile'},403);
+  await f.manage(next.token,{action:'admin-code'},403);
+  await f.decision('remove-device',next,403,other.token);
+  await f.decision('remove-device',next);
+  await f.http('session',next.token,undefined,401);
+  assert.equal((await f.http('session',old.token)).membership.role,'admin');
+  assert.equal((await f.http('session',spare.token)).membership.role,'member');
+});
+
+test('device admin: a recovered owner needs a code from the secondary device and cannot clone owner powers', async t => {
+  const f=await accountFixture(t);
+  f.provider.user='7';
+  const next=f.client('7');
+  await f.finish(next,await f.begin(next));
+  const {code}=await f.manage(next.token,{action:'admin-code'});
+  const accept={action:'confirm-admin',id:next.requestId,code};
+  await f.manage(next.token,accept,403);
+  await f.manage(f.admin,accept);
+  await f.restart();
+  assert.equal((await f.http('session',f.admin)).membership.role,'owner');
+  assert.equal((await f.http('session',next.token)).membership.role,'admin');
+  await f.manage(next.token,{action:'profile'},403);
+  await f.manage(next.token,{action:'confirm-admin',id:f.config.membership.adminDevice,code},403);
+  await f.decision('remove-device',next);
+  await f.http('session',next.token,undefined,401);
+});
+
+test('device admin: ordinary, read-only, unconfirmed and withdrawn devices cannot get a management grant', async t => {
+  const f=await accountFixture(t);
+  const original=await f.approve(f.client());
+  const regular=f.client();
+  await f.finish(regular,await f.begin(regular));
+  await f.approve(f.client('9','admin'));
+  f.provider.user='9';
+  const reader=f.client('9','reader');
+  await f.finish(reader,await f.begin(reader));
+  for(const d of [original,regular,reader]) {
+    assert.ok(!(await f.http('session',d.token)).membership.adminEligible);
+    await f.manage(d.token,{action:'admin-code'},403);
+    await f.manage(f.admin,{action:'confirm-admin',id:d.requestId,code:'0000000000'},403);
+  }
+  const next=f.client('9');
+  await f.finish(next,await f.begin(next));
+  await f.manage(next.token,{action:'admin-code',id:next.requestId},400);
+  const {code}=await f.manage(next.token,{action:'admin-code'});
+  const grant={action:'confirm-admin',id:next.requestId,code};
+  await f.manage(f.admin,{...grant,role:'owner'},400);
+  await f.restart();
+  await f.manage(f.admin,grant,409);
+  const newer=await f.manage(next.token,{action:'admin-code'});
+  f.state.editing='admins';
+  await f.manage(f.admin,{...grant,code:newer.code},403);
+  f.state.editing='members';
+  await f.decision('remove-device',next);
+  await f.manage(f.admin,{...grant,code:newer.code},403);
+  await f.http('session',next.token,undefined,401);
+});
+
+test('device admin: replacing or expiring a code and withdrawal during the final check fail closed', async t => {
+  const f=await accountFixture(t);
+  await f.approve(f.client('8','admin'));
+  const next=f.client();
+  await f.finish(next,await f.begin(next));
+  const request=()=>f.manage(next.token,{action:'admin-code'});
+  const submit=(code,status)=>f.manage(f.admin,{action:'confirm-admin',id:next.requestId,code},status);
+  const first=await request(), second=await request();
+  assert.notEqual(first.code,second.code);
+  await submit(first.code,400);
+  const now=Date.now;
+  try {
+    Date.now=()=>second.until+1;
+    await submit(second.code,409);
+  } finally { Date.now=now; }
+  const locked=await request();
+  const wrong=locked.code==='1111111111'?'2222222222':'1111111111';
+  for(let i=0;i<5;i++)await submit(wrong,400);
+  await submit(locked.code,409);
+  const current=await request();
+  const original=f.authority.inspect.bind(f.authority);
+  f.authority.inspect=async(...args)=>{
+    const result=await original(...args);
+    if(args[5]?.recipient==='8')await f.decision('remove-device',next);
+    return result;
+  };
+  await submit(current.code,403);
+  await f.http('session',next.token,undefined,401);
+});
+
+async function rolesFixture(t) {
+  const f=await accountFixture(t);
+  const list=async (actor=f.admin)=>f.manage(actor,{action:'list'});
+  const row=async (client,actor)=>(await list(actor)).items.find(d=>d.id===client.requestId);
+  const connect=async client=>f.http('session',client.token);
+  const member=async(id='8',role='member')=>{
+    const d=await f.approve(f.client(id,role));
+    await connect(d);
+    return d;
+  };
+  const selection=async(client,role)=>{
+    const offered=await row(client);
+    return {action:'set-role',id:client.requestId,revision:offered.roleRevision,role};
+  };
+  const change=async(client,role,expected=200)=>f.manage(f.admin,await selection(client,role),expected);
+  return {...f,list,row,connect,member,selection,change,get db(){return f.db;}};
+}
+
+test('role editor: an active member can manage on one device and lose those rights without rejoining', async t=>{
+  const f=await rolesFixture(t), d=await f.member(), peer=await f.member('9'), second=f.client();
+  await f.finish(second,await f.begin(second));await f.connect(second);
+  const first=await f.row(d);
+  assert.match(first.roleRevision,/^[0-9a-f]{64}$/);
+  assert.equal(first.roleDevices,2);
+  assert.equal(first.canPromote,true);
+  const archived=JSON.stringify(f.db.prepare('SELECT id,bearer_hash,device FROM invitations ORDER BY id').all());
+  const change=await f.selection(d,'admin');
+  await f.manage(f.admin,change);
+  assert.equal((await f.connect(d)).membership.role,'admin');
+  assert.equal((await f.connect(second)).membership.role,'member');
+  assert.equal((await f.connect(peer)).membership.role,'member');
+  assert.equal((await f.list(d.token)).role,'admin');
+  assert.equal((await f.row(peer,d.token)).roleRevision,undefined);
+  assert.equal((await f.row(second)).canPromote,false);
+  await f.change(second,'admin',403);
+  await f.manage(d.token,{action:'profile'},403);
+  await f.manage(d.token,await f.selection(peer,'admin'),403);
+  await f.manage(f.admin,change,409);
+  await f.restart();
+  assert.equal((await f.connect(d)).membership.role,'admin');
+  const copy=f.client();await f.finish(copy,await f.begin(copy));
+  const next=await f.connect(copy);
+  assert.equal(next.membership.role,'member');
+  assert.equal(next.membership.adminEligible,true);
+  const ticket=await f.manage(copy.token,{action:'admin-code'});
+  await f.change(d,'member');
+  await f.manage(f.admin,{action:'confirm-admin',id:copy.requestId,code:ticket.code},403);
+  await f.manage(d.token,{action:'list'},403);
+  await f.manage(f.admin,change,409);
+  assert.equal((await f.connect(d)).membership.role,'member');
+  assert.ok((await f.connect(d)).groups[0].write);
+  assert.equal((await f.connect(copy)).membership.adminEligible,undefined);
+  assert.equal(JSON.stringify(f.db.prepare('SELECT id,bearer_hash,device FROM invitations WHERE id!=? ORDER BY id').all(copy.requestId)),archived);
+  assert.equal((await f.connect({token:f.admin})).membership.pending,0);
+});
+
+test('role editor: read-only applies to all devices and future restores, revokes outstanding management codes and checks',async t=>{
+  const f=await rolesFixture(t), d=await f.member('8','admin'), other=f.client(), later=f.client();
+  await f.finish(other,await f.begin(other));await f.connect(other);
+  const code=await f.manage(other.token,{action:'admin-code'});
+  await f.manage(f.admin,{action:'confirm-admin',id:other.requestId,code:code.code});
+  const checking=await f.begin(later);
+  await f.change(d,'reader');
+  await f.finish(later,checking,403);
+  for(const c of [d,other]){
+    const s=await f.connect(c);
+    assert.equal(s.membership.role,'reader');assert.equal(s.groups[0].write,false);
+    await f.manage(c.token,{action:'list'},403);
+    assert.equal((await c.status()).role,'reader');
+  }
+  await f.restart();
+  assert.equal((await f.finish(later,await f.begin(later))).role,'reader');
+  await f.connect(later);
+  await f.change(other,'member');
+  await f.restart();
+  for(const c of [d,other,later]){
+    const s=await f.connect(c);
+    assert.equal(s.membership.role,'member');
+    assert.equal(s.groups[0].write,true);
+  }
+  const fresh=f.client();assert.equal((await f.finish(fresh,await f.begin(fresh))).role,'member');
+  const adminDevice=await f.member('9','reader');
+  await f.change(adminDevice,'admin');
+  assert.equal((await f.connect(adminDevice)).membership.role,'admin');
+});
+
+test('role editor: only owner, current scope, eligible connected device and exact revision can change a role',async t=>{
+  const f=await rolesFixture(t),d=await f.member(), unbound=await f.approve(f.client('9')),candidate=f.client('10');
+  await candidate.apply();
+  const body=await f.selection(d,'admin');
+  assert.equal((await f.row(unbound)).canPromote,false);
+  await f.change(unbound,'admin',409);
+  await f.manage(d.token,body,403);
+  await f.manage(f.sibling,body,403);
+  await f.manage(f.sponsor.token,body,403);
+  for(const id of [f.config.membership.adminDevice,candidate.requestId,randomUUID()])
+    await f.manage(f.admin,{...body,id},403);
+  for(const change of [{extra:1},{role:'owner'},{role:'superadmin'},{role:['admin']},{revision:null},{role:'bogus'}])
+    await f.manage(f.admin,{...body,...change},400);
+  await f.manage(f.admin,{...body,revision:'c'.repeat(64)},409);
+  f.state.members=[];
+  await f.manage(f.admin,body,403);
+  f.state.members=[8,9,10];f.state.editing='admins';
+  await f.manage(f.admin,body,403);
+  f.state.editing='members';
+  const next=f.client();await f.finish(next,await f.begin(next));
+  await f.manage(f.admin,body,409);
+  const updated=await f.selection(d,'admin');
+  await f.decision('remove-device',d);
+  await f.manage(f.admin,updated,403);
+  assert.equal((await f.connect(next)).membership.role,'member');
+  assert.equal((await candidate.status()).status,'pending');
+});
+
+test('role editor: concurrent decisions and membership revocation cannot overwrite each other',async t=>{
+  const f=await rolesFixture(t),d=await f.member();
+  const before=await f.selection(d,'admin');
+  const spy=f.authority.inspect.bind(f.authority);
+  let hit=false;
+  f.authority.inspect=async(...args)=>{
+    const res=await spy(...args);
+    if(!hit&&args[5]?.recipient==='8'){
+      hit=true;await f.change(d,'reader');
+    }
+    return res;
+  };
+  await f.manage(f.admin,before,409);
+  assert(hit);
+  assert.equal((await f.connect(d)).membership.role,'reader');
+  const again=await f.selection(d,'member');
+  hit=false;
+  f.authority.inspect=async(...args)=>{
+    const res=await spy(...args);
+    if(!hit&&args[5]?.recipient==='8'){
+      hit=true;await f.decision('remove-device',d);
+    }
+    return res;
+  };
+  await f.manage(f.admin,again,403);
+  await f.http('session',d.token,undefined,401);
+});
+
+test('role editor: a role change takes effect in a racing session response and cannot revive another device',async t=>{
+  const f=await rolesFixture(t), old=await f.member(), d=await f.member();
+  await f.decision('remove-device',old);
+  const spy=f.authority.inspect.bind(f.authority);
+  let issued=false;
+  f.authority.inspect=async(...args)=>{
+    const result=await spy(...args);
+    if(!issued&&args[5]?.recipient==='8'){
+      issued=true;await f.change(d,'reader');
+    }
+    return result;
+  };
+  const r=await f.connect(d);
+  assert.equal(r.groups[0].write,false);
+  assert.equal(r.membership.role,'reader');
+  await f.change(d,'member');
+  await f.http('session',old.token,undefined,401);
+});
+
+test('role editor: device-approved deployments work without OAuth or a fresh application',async t=>{
+  const f=await fixture(t),d=f.client();
+  await d.apply();await d.decide();await f.http('session',d.token);
+  const row=(await f.manage(f.admin,{action:'list'})).items[0];
+  assert.ok(row.roleRevision);
+  await f.manage(f.admin,{action:'set-role',id:row.id,revision:row.roleRevision,role:'admin'});
+  assert.equal((await f.manage(d.token,{action:'list'})).role,'admin');
+  assert.equal(f.db.prepare('SELECT count(*) n FROM account_grants').get().n,0);
+  await f.restart();
+  assert.equal((await f.http('session',d.token)).membership.role,'admin');
+});
+
+test('role editor: read-only stops publication during cloud verification and while queued',async t=>{
+  const entered=Promise.withResolvers(), release=Promise.withResolvers(), objects=new Map();
+  const f=await fixture(t,{
+    async ensure(k,b){objects.set(k,b);},
+    async read(k){entered.resolve();await release.promise;return objects.get(k);},
+  });
+  const d=f.client();
+  await d.apply();await d.decide();
+  await f.http('session',d.token);
+  const original=f.authority.inspect.bind(f.authority);
+  f.authority.inspect=async(...args)=>args[2]?{userId:'8',write:true,
+    metadata:{key:args[2],version:1,parentItemKey:null,hasOfficialFile:false}}:original(...args);
+  const body=Buffer.from('%PDF-1.7\nlimited member test\n%%EOF');
+  const send=async key=>{
+    const r=await fetch('http://127.0.0.1:'+f.port+'/v1/groups/123/items/'+key,{method:'PUT',body,
+      headers:{Authorization:'Bearer '+d.token,'Content-Type':'application/pdf','X-Content-SHA256':sha(body),'X-Operation-ID':randomUUID()}});
+    await r.arrayBuffer();return r.status;
+  };
+  const a=send('TEST1555');
+  await Promise.race([entered.promise,a.then(()=>{throw Error('unexpected publication')})]);
+  const b=send('TEST1556');
+  try {
+    const row=(await f.manage(f.admin,{action:'list'})).items[0];
+    await f.manage(f.admin,{action:'set-role',id:row.id,revision:row.roleRevision,role:'reader'});
+  } finally {release.resolve();}
+  assert.deepEqual(await Promise.all([a,b]),[403,403]);
+  assert.equal(await send('TEST1557'),403);
+  assert.equal(objects.size,1);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM manifests').get().n,0);
+});
+
+test('role editor: a delegate cannot override an owner read-only decision by approving an older request',async t=>{
+  const f=await rolesFixture(t), delegate=await f.member('9','admin'), d=await f.member('8'), later=f.client();
+  await later.apply();
+  await f.change(d,'reader');
+  await later.decide('approve',403,delegate.token);
+  assert.equal((await later.status()).status,'pending');
+  await later.decide('approve',200,delegate.token,{role:'reader'});
+  assert.equal((await f.connect(later)).groups[0].write,false);
+  await f.restart();
+  const newDevice=f.client();
+  assert.equal((await f.finish(newDevice,await f.begin(newDevice))).role,'reader');
+});
+
+test('role editor: stale edits, foreign bindings and former grants never acquire management',async t=>{
+  const f=await rolesFixture(t), d=await f.member(), a=await f.member('9'), other=await f.member('8');
+  const payload=await f.selection(d,'admin');
+  await f.manage(f.admin,{...payload,id:a.requestId},409);
+  await f.manage(f.admin,{...payload,id:other.requestId},409);
+  const original=f.config.membership.siteId;
+  f.config.membership.siteId=randomUUID();
+  await f.manage(f.admin,payload,403);
+  f.config.membership.siteId=original;
+  const id=(await f.row(d)).accountId;
+  await f.manage(f.admin,{action:'revoke-account',id});
+  await f.manage(f.admin,payload,403);
+  await f.http('session',d.token,undefined,401);
+  assert.equal((await f.connect(a)).membership.role,'member');
+});
+
+test('role editor: demoting a reviewer prevents a decision already in flight',async t=>{
+  const f=await rolesFixture(t), delegate=await f.member('8','admin'), applying=f.client('10');
+  await applying.apply();
+  const original=f.authority.inspect.bind(f.authority);
+  let hit=false;
+  f.authority.inspect=async(...args)=>{
+    const result=await original(...args);
+    if(!hit&&args[5]?.recipient==='10') {
+      hit=true;await f.change(delegate,'member');
+    }
+    return result;
+  };
+  await applying.decide('approve',403,delegate.token);
+  assert.equal((await applying.status()).status,'pending');
+  await f.manage(delegate.token,{action:'list'},403);
+  assert.equal((await f.connect(delegate)).groups[0].write,true);
 });

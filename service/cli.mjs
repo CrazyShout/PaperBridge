@@ -13,6 +13,7 @@ import { inspectState } from './status.mjs';
 import { backupState, restoreState } from './backup.mjs';
 const allowed = new Set([
   'membership',
+  'zoteroOAuthFile',
   'stateDir',
   'storageNamespace',
   'groups',

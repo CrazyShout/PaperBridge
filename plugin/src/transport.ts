@@ -18,6 +18,7 @@ export type Membership = {
   role: 'reader' | 'member' | 'admin' | 'owner';
   groupId: string;
   deviceId: string;
+  adminEligible?: boolean;
   pending?: number;
   notice?: number;
   policy?: UploadPolicy;
@@ -41,6 +42,8 @@ export type SessionInfo = {
   groups: { groupId: string; write: boolean }[];
 };
 const serviceErrors = new Set([
+  'role_changed','invalid_role','role_not_connected',
+  'admin_code_expired','admin_code_mismatch',
   'invalid_reminder', 'reminder_unavailable', 'reminder_cooldown',
   'invalid_client_policy', 'client_policy_changed', 'client_policy_limit',
   'invalid_pack', 'pack_split', 'repair_changed', 'invalid_batch',
@@ -292,6 +295,7 @@ export class Transport {
               !/^[a-f0-9-]{36}$/.test(member.deviceId) ||
               (this.config.inviteId && this.config.inviteId !== member.deviceId) ||
               (member.role === 'reader' && s.groups[0].write) ||
+              (member.adminEligible !== undefined && (member.adminEligible !== true || member.role !== 'member')) ||
               [member.notice, member.pending].some(
                 (n) => n !== undefined && (!Number.isSafeInteger(n) || n < 0),
               ))
@@ -341,10 +345,31 @@ export class Transport {
     }
     return this.connection;
   }
+  async adminCode() {
+    await this.validateConnection(true);
+    const member = this.session?.membership;
+    if (!this.config.daily || !member?.adminEligible || member.role !== 'member' ||
+        !this.session?.groups[0]?.write || member.deviceId !== this.config.profileId)
+      throw new GateError('permission_denied');
+    const proof = await this.request(
+      this.config.endpoint!.replace(/\/$/, '') + '/v1/manage',
+      {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'admin-code'})},
+      response=>this.json(response,512),
+    );
+    if (this.closed || this.session?.membership !== member ||
+        String(this.h.Zotero.Users.getCurrentUserID() || '') !== this.config.expectedUserId)
+      throw new GateError('account_changed');
+    if (typeof proof?.code !== 'string' || !/^[A-F0-9]{10}$/.test(proof.code) ||
+        !Number.isSafeInteger(proof.until) || proof.until<=Date.now() || proof.until>Date.now()+360000)
+      throw new GateError('invalid_metadata');
+    return proof.code as string;
+  }
   async manage(body: Record<string, string | number | boolean>) {
     await this.validateConnection();
     const role = this.session?.membership?.role;
     if (!this.config.daily || (role !== 'owner' && role !== 'admin'))
+      throw new GateError('permission_denied');
+    if (body.action==='admin-code' || (['confirm-admin','set-role'].includes(String(body.action)) && role!=='owner'))
       throw new GateError('permission_denied');
     return this.request(
       this.config.endpoint!.replace(/\/$/, '') + '/v1/manage',

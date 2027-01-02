@@ -37,6 +37,9 @@ export function configCheck(c) {
       new Set(c.closedMembershipGroups).size !== c.closedMembershipGroups.length)
   )
     throw fail(400, 'invalid_closed_membership_groups');
+  if (c.zoteroOAuthFile !== undefined && (!c.membership || typeof c.zoteroOAuthFile !== 'string' ||
+      !path.isAbsolute(c.zoteroOAuthFile) || /[\r\n\0]/.test(c.zoteroOAuthFile)))
+    throw fail(400, 'invalid_identity_file');
   if (c.membership !== undefined) {
     const m = c.membership;
     if (

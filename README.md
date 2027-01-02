@@ -8,21 +8,25 @@
 
 ## 升级到 Zotero 11 后菜单消失了？
 
-在「工具 → 插件」中检查 PaperBridge 更新。若没找到，下载 [0.21.1 通用版](https://github.com/CrazyShout/PaperBridge/releases/download/v0.21.1/PaperBridge-0.21.1.xpi)，用齿轮菜单「从文件安装插件…」直接覆盖，保留原插件和文库。重启后点「工具 → PaperBridge → 检查服务连接」，打开一份已发布的 PDF。已授权设备无需重新申请。
+在「工具 → 插件」中检查 PaperBridge 更新。若没找到，下载 [0.22.0 通用版](https://github.com/CrazyShout/PaperBridge/releases/download/v0.22.0/PaperBridge-0.22.0.xpi)，用齿轮菜单「从文件安装插件…」直接覆盖，保留原插件和文库。重启后点「工具 → PaperBridge → 检查服务连接」，打开一份已发布的 PDF。已授权设备无需重新申请。
 
-0.21.1 已在 macOS 和 Windows 11 x64 的 Zotero 10.0.11、11.0 和 11.0.1 上验证。后续 11.x 稳定版在关键接口检查通过后继续使用。若出现「兼容性受限」或插件仍停用，请暂停修改共享附件，先查看[兼容性说明](docs/README.zh-CN.md#升级与兼容性)。
+0.22.0 已在 macOS 和 Windows 11 x64 的 Zotero 10.0.11、11.0 和 11.0.1 上验证。后续 11.x 稳定版在关键接口检查通过后继续使用。若出现「兼容性受限」或插件仍停用，请暂停修改共享附件，先查看[兼容性说明](docs/README.zh-CN.md#升级与兼容性)。
 
 ## 加入群组
 
+**已有授权**　已开通[账号恢复](docs/membership.zh-CN.md)的群组只需审批一次。换电脑后点「用 Zotero 账号恢复」，在官网确认本人身份即可。首次使用点「首次加入，填写申请」。已提交过普通成员申请时，也可以在「等待审批」里恢复。
+
 1. **安装一个文件。** 登录 Zotero，等左栏出现目标群组。选择「工具 → 插件 → 齿轮 → 从文件安装插件…」，打开管理员私发的组内 XPI，无需解压。
-2. **选择群组。** 关闭插件管理器。只有一个匹配的群组时，直接核对群组名、编号、服务地址、姓名和邮箱。多个群组时先选一个，再点「提交申请」。默认申请组员。没有弹窗时点顶部「加入群组」或「选择群组」。
+2. **选择群组。** 关闭插件管理器。只有一个匹配的群组时，直接核对群组名、编号、服务地址、姓名和邮箱。多个群组时先选一个，再点「首次加入，填写申请」，核对后提交。默认申请组员。没有弹窗时点顶部「加入群组」或「选择群组」。
 3. **私发核对信息。** 点「复制核对信息」，把整条消息私发给认识你的管理员。审批后自动连接，双击附件即可阅读。待审批时可关窗口，稍后点顶部按钮查看进度。
 
 已授权设备升级后保留原绑定。通用版可识别简介带 `[PaperBridge]` 的已加入群组，仍需管理员提供的设置。也可直接从「工具 → PaperBridge → 导入服务器设置或邀请…」选择 `.paperbridge` 文件。一次连接一个群组，其余群组和个人文库沿用原设置。
 
-[下载 0.21.1 通用版](https://github.com/CrazyShout/PaperBridge/releases/download/v0.21.1/PaperBridge-0.21.1.xpi) · [公开稳定版](https://github.com/CrazyShout/PaperBridge/releases/latest) · [适用版本](docs/supported-builds.md) · [组员与管理员指南](docs/membership.zh-CN.md)
+[下载 0.22.0 通用版](https://github.com/CrazyShout/PaperBridge/releases/download/v0.22.0/PaperBridge-0.22.0.xpi) · [公开稳定版](https://github.com/CrazyShout/PaperBridge/releases/latest) · [适用版本](docs/supported-builds.md) · [组员与管理员指南](docs/membership.zh-CN.md)
 
 从 0.16.1 起，主管理员可以直接导出组内 XPI。仅在群组内分享，它包含服务器地址。公开安装包不含具体群组设置。
+
+**修改成员角色**　主管理员打开「工具 → PaperBridge → 成员管理 → 已授权」，展开目标设备的「详情」，在「成员角色」选择管理员、组员或只读成员，点「保存角色」并确认。管理权限仅授予所选设备，改为组员或只读会撤回该账号的管理权限。[权限范围与换机步骤](docs/membership.zh-CN.md#修改成员角色)
 
 **自动更新**　0.19.2 起，主窗口就绪约 5 秒后检查 GitHub 稳定版，每个本地自然日最多一次。Zotero 仍按原有偏好管理自动更新。「工具 → PaperBridge → 更多操作 → 检查更新与兼容性…」可以查看版本、自动更新状态与可用更新。详情见[升级说明](docs/README.zh-CN.md#升级与兼容性)。
 

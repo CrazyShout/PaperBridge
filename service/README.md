@@ -1,5 +1,15 @@
 # PaperBridge manifest service
 
+## Optional account recovery (0.22.0)
+
+Follow the [activation and rollback procedure](../docs/operations.md#account-recovery-in-0220). The private `zoteroOAuthFile` option enables identity-only verification via the existing receipt endpoint. No callback is hosted on the relay. The existing sponsor credential stays on the relay. The new table stores account grants and encrypted contacts. No member library key is needed for recovery. The exported settings file conveys no private material or role.
+
+The relay allows up to two concurrent identity exchanges, 12 starts per minute and 24 outstanding challenges, each expiring after five minutes. Responses are capped at 4096 bytes. Low-memory deployments defer identity exchange below 18 MiB of headroom. The regular receipt, revocation, membership and publication paths keep their own admission checks. The site allows 128 approved applications and up to 128 ordinary account grants plus the pinned owner.
+
+## Member roles (0.22.0)
+
+Use the [owner role controls](../docs/operations.md#change-a-role-on-an-approved-device) on the existing private management endpoint. This capability also works without identity recovery. A role change updates the device grant and any enabled account grant together. A role revision becomes stale when the account's active devices or permissions change. An earlier pending application cannot grant writing rights after the owner's read-only decision. The membership panel stores the last role change on the application, without any per-paper activity.
+
 ## Shared group paper counts (0.21.0)
 
 Back up the service while stopped. Start the new service before installing the client upgrade. The new SQLite tables are additive. Rollback leaves the existing grants, publication cursor and client policies intact. A restored backup clears the derived counts. No storage adapter or public endpoint change is required.

@@ -207,7 +207,15 @@ export async function runKeygen(h: Host, dir: string) {
   );
   const timer = h.setTimeout(() => void p.kill().catch(() => {}), 20000);
   try {
-    await p.stdin.close();
+    try {
+      await p.stdin.close();
+    } catch (e: any) {
+      // Gecko may have already closed the input pipe of a fast, noninteractive
+      // child. Only that EOF is benign. Still require exit 0 and a valid key.
+      const { Subprocess } = h.ChromeUtils.importESModule('resource://gre/modules/Subprocess.sys.mjs');
+      if (!Number.isInteger(Subprocess.ERROR_END_OF_FILE) || e?.errorCode !== Subprocess.ERROR_END_OF_FILE)
+        throw new GateError('keygen_failed');
+    }
     const { exitCode } = await p.wait();
     if (exitCode !== 0) throw new GateError('keygen_failed');
     const pub = (await h.IOUtils.readUTF8(h.PathUtils.join(dir, 'device.pub')))

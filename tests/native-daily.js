@@ -151,6 +151,11 @@ async function startup({ rootURI, version:installedVersion }) {
     const opening = first.connect(win);
     await waitUntil(() => find('panel'));
     const form = find('panel');
+    check(find('recover')?.getClientRects().length && find('first')?.getClientRects().length &&
+      !find('submit')?.getClientRects().length && !form.querySelector('input')?.getClientRects().length,
+      'account-choice-before-contact');
+    checkSetup('account-choice');
+    find('first').click();
     check(
       form?.querySelectorAll('input').length === 2 && form.querySelector('select')?.options.length === 3,
       'native-contact-and-roles',
@@ -161,6 +166,7 @@ async function startup({ rootURI, version:installedVersion }) {
     );
     check(form.querySelector('input').value==='Test member' && form.querySelector('input[type=email]').value==='member@example.org','local-prefill');
     checkSetup('submit');
+    check(find('recover')?.textContent==='用 Zotero 账号恢复','account-recovery-visible');
     check(form.querySelector('select').parentElement.style.display==='none','member-simple-default');
     [...form.querySelectorAll('button')].find(b=>b.textContent==='更改身份').click();
     check(form.querySelector('select').parentElement.style.display==='block','optional-roles');
@@ -207,7 +213,142 @@ async function startup({ rootURI, version:installedVersion }) {
     a.description=previousDescription;
     await a.saveTx();
     await IOUtils.writeJSON(source,server);
+    // Use the real host key generator and loopback HTTP listener. No web
+    // identity, external SSH connection or storage provider is required.
+    const nativeFetch=globalThis.fetch;
+    let launched='',identityCalls=0,identityError='';
+    const oauthToken=Services.uuid.generateUUID().toString().slice(1,-1);
+    const verifier=Services.uuid.generateUUID().toString().slice(1,-1);
+    const callback='http://127.0.0.1:43119/paperbridge/zotero';
+    const fakeDirectory=PathUtils.join(root,'account-test');
+    await IOUtils.makeDirectory(fakeDirectory);
+    let verifiedRequest,sessionReads=0,allow=false;
+    const accountHost={...onboardingHost,Zotero:new Proxy(z,{get:(target,k)=>
+      k==='Profile'?{dir:fakeDirectory}:k==='launchURL'?url=>{launched=url;}:target[k]})};
+    const relay={host:'8.8.8.8',sshUser:'fake',sshPort:22,hostKey:server.hostKey,localPort:31556,remotePort:31555};
+    // Only the pinned-connection transport is simulated. Never launch SSH.
+    accountHost.ChromeUtils={importESModule(uri){
+      const original=onboardingHost.ChromeUtils.importESModule(uri);
+      if (!uri.endsWith('/Subprocess.sys.mjs')) return original;
+      const subprocess=original.Subprocess;
+      return {Subprocess:{
+        ERROR_END_OF_FILE:subprocess.ERROR_END_OF_FILE,
+        getEnvironment:()=>subprocess.getEnvironment(),
+        async call(options) {
+          if (options.command==='/usr/bin/ssh-keygen' ||
+              (options.command.endsWith('cmd.exe') && options.arguments.some(a=>a.includes('ssh-keygen.exe'))))
+            return subprocess.call(options);
+          if (!allow || !options.arguments.includes('-NT') || !options.arguments.includes('fake@8.8.8.8'))
+            throw Error('unexpected-subprocess');
+          const gate=Promise.withResolvers();
+          let ready=false;
+          return {wait:()=>gate.promise,kill:async()=>gate.resolve({exitCode:0}),stdin:{close:async()=>{}},
+            stderr:{read:async()=>{
+              const text=ready?'':'Local forwarding listening on 127.0.0.1 port 31556.\nEntering interactive session';
+              ready=true;
+              return new win.TextEncoder().encode(text);
+            }}};
+        },
+      }};
+    }};
+    const accountSetup=await ZGCS.start(accountHost);
     await first.stop();
+    accountSetup.attachWindow(win);
+    try {
+      globalThis.fetch=async (url,opts)=>{
+        if (url==='http://127.0.0.1:31556/v1/session' && allow && verifiedRequest) {
+          sessionReads++;
+          return new win.Response(JSON.stringify({schemaVersion:1,storageNamespace:server.storageNamespace,
+            userId:verifiedRequest.userId,groups:[{groupId:server.groupId,write:true}],boundReads:1,
+            publicationIndex:1,maxBytes:104857600,attachmentFormats:['application/pdf','text/html','image/png'],
+            membership:{role:'member',deviceId:verifiedRequest.requestId,groupId:server.groupId}}));
+        }
+        const data=JSON.parse(opts.body);
+        if (url!==server.origin+'/paperbridge/v1/receipt' || data.email || data.name ||
+            data.userId!==String(user) || !data.bearerHash || data.requested!=='member') {
+          identityError='unexpected-request';
+          throw Error(identityError);
+        }
+        identityCalls++;
+        if (data.action==='account-start')
+          return new win.Response(JSON.stringify({kind:'paperbridge-identity-v1',requestId:data.requestId,oauthToken}));
+        if (data.action==='account-finish' && data.oauthToken===oauthToken && data.verifier===verifier) {
+          if (!allow) return new win.Response('{}',{status:403});
+          verifiedRequest=data;
+          return new win.Response(JSON.stringify({kind:'paperbridge-receipt-v2',status:'approved',
+            userId:data.userId,requestId:data.requestId,requested:'member',role:'member',relay,
+            siteId:server.siteId,groupId:server.groupId,storageNamespace:server.storageNamespace,maxBytes:104857600}));
+        }
+        identityError='unexpected-proof';
+        throw Error(identityError);
+      };
+      const begin=accountSetup.connect(win);
+      await waitUntil(()=>find('recover'));
+      find('recover').click();
+      for (let i=0;i<220 && !launched && !proofs.alert;i++)await Zotero.Promise.delay(50);
+      if (!launched)throw Error('native-identity-launch '+(proofs.alert||identityError||'timeout'));
+      check(launched==='https://www.zotero.org/oauth/authorize?oauth_token='+oauthToken+'&identity=1' &&
+        find('panel')?.textContent.includes('在浏览器中确认身份'),'native-identity-only');
+      checkSetup('identity');
+      const send=token=>nativeFetch(callback+'?oauth_token='+token+'&oauth_verifier='+verifier,
+        {redirect:'error',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'});
+      const wrong=await send('wrong');
+      check(wrong.status===400 && identityCalls===1,'native-wrong-callback-denied');
+      const success=await send(oauthToken);
+      if (success.status!==200)throw Error('callback HTTP '+success.status);
+      check(!(await success.text()).includes(verifier),'native-callback-private');
+      await begin;
+      const suspended=PathUtils.join(fakeDirectory,'paperbridge','request.json');
+      const requestText=await IOUtils.readUTF8(suspended);
+      check(!identityError && identityCalls===2 && proofs.alert?.includes('identity_denied') &&
+        !requestText.includes(oauthToken) && !requestText.includes(verifier) && !requestText.includes('member@example.org') &&
+        !await IOUtils.exists(PathUtils.join(fakeDirectory,'paperbridge','binding.json')) &&
+        accountSetup.app.needsIdentity && !find('copy') && !find('activity'),'native-identity-fail-closed');
+      delete proofs.alert;
+      const closed=await send(oauthToken).then(()=>false,()=>true);
+      check(closed,'native-callback-closed');
+      checkSetup('resume');
+      const cancel=Array.from(find('panel').querySelectorAll('button')).find(b=>b.textContent==='退出恢复');
+      cancel.click();
+      await waitUntil(()=>!accountSetup.app.pending);
+      check(identityCalls===2 && !accountSetup.app.pending && storage.getEnabledForLibrary===helper,
+        'native-recovery-no-application');
+      await waitUntil(()=>!accountSetup.connecting);
+      launched='';
+      const changed=accountSetup.connect(win);
+      await waitUntil(()=>find('recover'));
+      find('recover').click();
+      for (let i=0;i<200 && !launched && !proofs.alert;i++)await Zotero.Promise.delay(40);
+      if (!launched) {
+        const cause=String(proofs.alert || '').match(/\[([a-z_]+)\]/)?.[1] || (proofs.alert?'other':'timeout');
+        throw Error('native-account-restart-'+cause);
+      }
+      check(!!launched,'native-account-restart');
+      user=900002;
+      const switched=await send(oauthToken);
+      await changed;
+      check(switched.status===400 && identityCalls===3 &&
+        !await IOUtils.exists(PathUtils.join(fakeDirectory,'paperbridge','binding.json')) &&
+        !accountSetup.app.current,'native-switched-during-identity');
+      user=900001;
+      delete proofs.alert;
+      allow=true;launched='';
+      const accepted=accountSetup.connect(win,'recover');
+      await waitUntil(()=>launched);
+      check(!!launched && identityCalls===4,'native-same-account-retry');
+      const reply=await send(oauthToken);
+      await accepted;
+      if (!find('activity')) throw Error('account-not-active '+(proofs.alert||identityError||'unknown'));
+      const installed=await IOUtils.readJSON(PathUtils.join(fakeDirectory,'paperbridge','binding.json'));
+      check(reply.status===200 && identityCalls===5 && sessionReads>0 && installed.expectedUserId==='900001' &&
+        installed.profileId===verifiedRequest.requestId && !find('join') && !await IOUtils.exists(suspended) &&
+        storage.getEnabledForLibrary(a.libraryID)===false && storage.getEnabledForLibrary(b.libraryID)===true &&
+        storage.getEnabledForLibrary(pp)===before,'native-recovered-device-attached');
+      delete proofs.alert;
+    } finally {
+      globalThis.fetch=nativeFetch;
+      await accountSetup.stop();
+    }
     check(!find('join'),'onboarding-cleanup');
     const cfg = {
       schemaVersion: 1,
@@ -249,6 +390,7 @@ async function startup({ rootURI, version:installedVersion }) {
     try {
       c.attachWindow(win);
       check(find('manage')?.hidden === true, 'admin-hidden-until-verified');
+      check(find('admin-code')?.hidden === true,'admin-code-hidden-until-verified');
       check(find('export')?.hidden === true, 'profile-export-hidden');
       check(find('uploads')?.hidden === true, 'history-hidden-until-verified');
       const membership = {
@@ -297,7 +439,22 @@ async function startup({ rootURI, version:installedVersion }) {
       const savedVersions=[];
       let testList, listCalls=0;
       const reminders=[];
+      const confirmations=[];
+      const roleChanges=[];
       c.transport.manage = async (data) => {
+        if (data.action==='set-role') {
+          const old=testList.items[0];
+          if(data.revision!==old.roleRevision || data.id!==old.id) throw Error('role-revision');
+          roleChanges.push(data);
+          testList.items[0]={...old,role:data.role,roleChangedAt:Date.now(),roleRevision:'d'.repeat(64),
+            roleAdmins:data.role==='admin'?1:0};
+          return {ok:true,id:data.id,role:data.role};
+        }
+        if (data.action==='confirm-admin') {
+          confirmations.push(data);
+          testList.items[0]={...testList.items[0],role:'admin',adminChallenge:false,adminConfirmedAt:Date.now()};
+          return {ok:true};
+        }
         if (data.action === 'list') {
           listCalls++;
           return { role: membership.role, groupId: membership.groupId, policy: membership.policy,clientPolicies:versions,
@@ -394,14 +551,18 @@ async function startup({ rootURI, version:installedVersion }) {
               if (scroller.scrollWidth>scroller.clientWidth+1) throw Error('content-overflow-'+name+'-'+w);
               const nav=panel.querySelector('.pb-nav') || panel.querySelector('.pb-header');
               const initialNav=rect(nav);
+              const labels=scroller.querySelector('.pb-columns, .pb-file-cols');
+              const naturalTop=labels?.getClientRects().length ? rect(labels).top-rect(scroller).top : null;
               scroller.scrollTop=scroller.scrollHeight;
               if (scroller.scrollTop>0) {
                 const top=rect(scroller).top;
                 if (rect(nav).bottom>top+1 || Math.abs(rect(nav).top-initialNav.top)>1 ||
                     !['auto','scroll'].includes(win.getComputedStyle(scroller).overflowY))
                   throw Error('scroll-boundary-'+name+'-'+w);
-                const labels=scroller.querySelector('.pb-columns, .pb-file-cols');
-                if (labels?.getClientRects().length && Math.abs(rect(labels).top-top)>1)
+                // A short list can scroll less than the preceding totals row.
+                // Until it reaches the edge, the sticky header scrolls normally.
+                if (naturalTop!==null && (win.getComputedStyle(labels).position!=='sticky' ||
+                    Math.abs(rect(labels).top-top-Math.max(0,naturalTop-scroller.scrollTop))>1))
                   throw Error('column-heading-'+name+'-'+w);
               }
             }
@@ -625,6 +786,91 @@ async function startup({ rootURI, version:installedVersion }) {
           reminders[0].target===installedVersion && cards()[2].querySelector('.pb-remind').disabled &&
           !savedVersions.length && versions.rules.length===0,'reminder-one-device-only');
       } finally {globalThis.fetch=backupFetch;host.Services.prompt.confirm=originalConfirm;}
+      testList={accountRecovery:1,items:[{...savedItems[0],viaAccount:true,
+        accountId:'abb00000-2111-4111-8111-222222222222'}],
+        inactiveAccounts:[{id:'abb00000-3111-4111-8111-222222222222',role:'member',userId:'900004',name:'Dormant'}]};
+      button('刷新').click();
+      await waitUntil(()=>panelText().includes('Dormant'));
+      button('详情').click();
+      check(panelText().includes('Zotero 账号恢复') && !!button('移除这台设备') &&
+        find('panel').querySelectorAll('.pb-danger').length>=2 && !!button('撤销账号权限'),
+        'account-and-device-distinct');
+      await inspectLayout('account-actions');
+      const questions=[];
+      host.Services.prompt.confirm=(_w,_t,p)=>{questions.push(p);return false;};
+      button('移除这台设备').click();
+      button('撤销账号权限').click();
+      host.Services.prompt.confirm=originalConfirm;
+      check(questions.length===2 && questions[0].includes('保留账号授权') &&
+        questions[1].includes('所有设备') && decisions.length===1,'account-actions-cancel');
+      check(!button('确认管理权限'),'no-admin-for-ordinary-device');
+      testList.items[0]={...testList.items[0],role:'member',requested:'member',adminChallenge:true};
+      button('刷新').click();
+      await waitUntil(()=>button('确认管理权限'));
+      check(!!button('确认管理权限') && panelText().includes('待确认管理权限'),'owner-device-confirmation');
+      await inspectLayout('admin-confirmation');
+      let offeredCode='bad',accepted=false;
+      host.Services.prompt.prompt=(_w,_t,p,input)=>{input.value=offeredCode;return true;};
+      host.Services.prompt.confirm=(_w,_t,p)=>accepted && p.includes('仅授予这台设备') && p.includes('主管理员权限');
+      button('确认管理权限').click();
+      check(!confirmations.length && panelText().includes('10 位管理核对码'),'admin-code-required');
+      offeredCode='aaabbbccc1';
+      button('确认管理权限').click();
+      check(!confirmations.length,'admin-code-cancelled');
+      accepted=true;
+      button('确认管理权限').click();
+      await waitUntil(()=>panelText().includes('管理确认'));
+      host.Services.prompt.confirm=originalConfirm;
+      delete host.Services.prompt.prompt;
+      check(confirmations.length===1 && confirmations[0].code==='AAABBBCCC1' &&
+        confirmations[0].id===testList.items[0].id && !button('确认管理权限') &&
+        !panelText().includes('AAABBBCCC1') && panelText().includes('管理确认'),'admin-confirmed-once');
+      check(!button('保存角色'),'old-service-no-role-editor');
+      testList={roleManagement:1,accountRecovery:1,items:[
+        {...savedItems[0],requested:'member',role:'member',canPromote:true,roleRevision:'c'.repeat(64),
+          roleAdmins:0,roleDevices:2,viaAccount:false,accountId:'abb00000-2111-4111-8111-222222222222'}]};
+      const editor=()=>find('panel')?.querySelector('.pb-role-editor select');
+      const selectRole=r=>{editor().value=r;editor().dispatchEvent(new win.Event('change'));};
+      button('刷新').click();
+      await waitUntil(()=>editor());
+      check(editor()?.value==='member' && button('保存角色')?.disabled &&
+        Array.from(editor().options).map(o=>o.textContent).join()==='只读成员,组员,管理员','owner-role-options');
+      selectRole('admin');
+      check(!button('保存角色').disabled && panelText().includes('仅授予这台设备管理权限'),'admin-role-scope');
+      await inspectLayout('role-editor');
+      const rolePrompts=[];
+      let acceptedRole=false;
+      host.Services.prompt.confirm=(_w,_t,message)=>{rolePrompts.push(message);return acceptedRole;};
+      button('保存角色').click();
+      check(!roleChanges.length && rolePrompts[0].includes('组员 → 管理员') &&
+        rolePrompts[0].includes('设备 '+pending.id.slice(0,8)),'role-cancel-no-write');
+      acceptedRole=true;
+      const roleButton=button('保存角色');
+      roleButton.click();roleButton.click();
+      await waitUntil(()=>editor()?.value==='admin' && panelText().includes('已保存'));
+      check(roleChanges.length===1 && roleChanges[0].id===pending.id && roleChanges[0].role==='admin' &&
+        roleChanges[0].revision==='c'.repeat(64) && panelText().includes('角色修改') &&
+        !panelText().includes('c'.repeat(64)),'role-editor-promoted');
+      selectRole('reader');
+      check(panelText().includes('全部管理权限') && panelText().includes('2 台已授权设备'),'role-demotion-scope');
+      button('保存角色').click();
+      await waitUntil(()=>editor()?.value==='reader' && panelText().includes('已保存'));
+      check(roleChanges.length===2 && roleChanges[1].role==='reader' &&
+        rolePrompts.at(-1).includes('管理员 → 只读成员'),'role-editor-demoted');
+      host.Services.prompt.confirm=originalConfirm;
+      testList.items[0]={...testList.items[0],canPromote:false};
+      button('刷新').click();
+      await waitUntil(()=>editor()?.options[2].disabled);
+      check(editor().options[2].disabled && editor().options[1].disabled,'role-before-first-connection');
+      testList.items[0]={...testList.items[0],role:'member',requiresCode:true,viaAccount:true};
+      button('刷新').click();
+      await waitUntil(()=>editor()?.value==='member');
+      check(editor().options[2].disabled && panelText().includes('获取管理核对码'),'role-restored-code-required');
+      testList.items[0]={...testList.items[0],self:true,canPromote:true};
+      button('刷新').click();
+      await waitUntil(()=>panelText().includes('本人设备'));
+      check(!editor() && !button('保存角色'),'role-no-self-promotion');
+      button('收起').click();
       testList=undefined;
       button('刷新').click();
       await waitUntil(()=>cards().length===1);
@@ -744,9 +990,11 @@ async function startup({ rootURI, version:installedVersion }) {
           if(site.origin!==server.origin||form.requested!=='member'||form.email!=='member@example.org') throw Error('form');
           sent++;unbound.app={pending:true,current:request};
         };
+        find('first').click();
         find('submit').click();
         await waitUntil(()=>find('copy'));
         check(sent===1 && clipboard==='' && !!find('copy'),'explicit-submit');
+        check(!!find('recover'),'prior-pending-recovery');
         checkSetup('copy');
         find('copy').click();
         check(clipboard.includes('Zotero ID 900003') && clipboard.includes(request.code) &&
@@ -760,6 +1008,27 @@ async function startup({ rootURI, version:installedVersion }) {
       delete membership.pending;
       c.refreshStatus();
       check(find('manage').hidden && find('package').hidden && !find('panel'), 'admin-view-clears-after-role-change');
+      check(find('admin-code').hidden,'ordinary-member-no-admin-code');
+      membership.adminEligible=true;
+      const initialService=host.Services, requestCode=c.transport.adminCode;
+      let shownCode='';
+      try {
+        host.Services={appinfo:Services.appinfo,prompt:{alert(_w,_t,txt){shownCode=txt;}}};
+        c.transport.adminCode=async()=>'AB12345678';
+        c.refreshStatus();
+        check(!find('admin-code').hidden && find('manage').hidden && find('package').hidden,'eligible-device-no-admin');
+        find('admin-code').dispatchEvent(new win.Event('command'));
+        await waitUntil(()=>shownCode.includes('AB12345678'));
+        check(shownCode.includes('AB12345678') && shownCode.includes(cfg.profileId.slice(0,8)) &&
+          !String(find('activity').title).includes('AB12345678'),'eligible-device-code-private');
+        c.transport.session.groups[0].write=false;
+        c.refreshStatus();
+        check(find('admin-code').hidden,'read-only-no-admin-code');
+      } finally {
+        c.transport.session.groups[0].write=true;
+        host.Services=initialService;c.transport.adminCode=requestCode;
+        delete membership.adminEligible;c.refreshStatus();
+      }
       check(find('uploads').hidden, 'history-capability-required');
       c.transport.session.activityFeed = true;
       c.refreshStatus();

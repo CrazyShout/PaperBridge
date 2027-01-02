@@ -79,7 +79,10 @@ class PackageTests(unittest.TestCase):
                 check_path("deploy/openlist/" + name)
 
     def test_review_filter_does_not_echo_possible_bearers(self):
+        check_content("service/test/fixture.test.mjs", b"const input = { clientSecret: app.clientKey };")
         for content in (b'{"sessionToken": "' + b'f'*64 + b'"}', b"-----BEGIN " + b"OPENSSH PRIVATE KEY-----",
+                        b'{"clientSecret":"' + b'f'*18 + b'"}', b'oauth_token_secret=' + b'f'*18,
+                        b'https://www.zotero.org/oauth/authorize?oauth_token=' + b'f'*18 + b'&identity=1',
                         b"https://example.invalid/doc.pdf?sign=" + b'f'*65):
             with self.assertRaises(ValueError) as error:
                 check_content("README.md", content)

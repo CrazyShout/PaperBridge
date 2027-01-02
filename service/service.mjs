@@ -7,6 +7,8 @@ import { clientPolicy, deviceRule, observeVersion } from './client-policy.mjs';
 import { authorizePolicy, groupPolicy } from './policy.mjs';
 import { checkGaps, authorizeRepair } from './gaps.mjs';
 import { membershipHandler, primePapers, roleFor, sessionMembership } from './membership.mjs';
+import { identityExchange } from './zotero-identity.mjs';
+import { seedAccounts, clearAdminCodes } from './account-grants.mjs';
 import { formats, leaf, validPrefix } from './formats.mjs';
 import http from 'node:http';
 import { scheduleSponsor } from './sponsor.mjs';
@@ -226,8 +228,10 @@ export function nextReader(readers, now, excluded, previousDevice) {
 export async function startService(config, injected = {}) {
   configCheck(config);
   const store = await Store.open(config, { create: false });
-  let backend, authority;
+  let backend, authority, identity;
   try {
+    identity = await identityExchange(config, injected.identityFetch);
+    if (identity) seedAccounts(store,config);
     ({ authority, backend } = dependencies(config, injected));
     if (!backend) {
       const token = (await privateFile(config.openlistTokenFile)).toString('utf8').trim();
@@ -269,7 +273,7 @@ export async function startService(config, injected = {}) {
   const probe = budget ? () => budget.availableNow() : injected.memoryProbe ?? memoryProbe();
   const counter = config.membership && paperCounter(store.db, config.membership.groupId, authority,
     () => closing || queuedWrites || downloads || comparing || feeds >= 2 ? 0 : probe());
-  const membership = membershipHandler(store,config,authority,counter);
+  const membership = membershipHandler(store,config,authority,counter,identity,probe);
   const packCapable = config.lowMemory && config.membership && typeof backend.readSlice === 'function';
   function enqueueWrite(req, perform) {
     if (queuedWrites >= 8) throw Object.assign(fail(503, 'service_busy'), { retryAfter: 2 });
@@ -521,12 +525,13 @@ export async function startService(config, injected = {}) {
             },
           });
           if (verified.userId !== session.userId) throw fail(403, 'identity_changed');
-          groups.push({ groupId: group, write: session.write && verified.write });
+          groups.push({ groupId: group, write: verified.write });
         }
         compatible();
         const live = store.session(token);
         if (live.owner !== session.owner || live.userId !== session.userId || live.key !== session.key)
           throw fail(401,'needs_auth');
+        for (const g of groups) g.write=live.write && g.write;
         const membershipInfo = sessionMembership(store,config,live);
         usage?.connected();
         json({
@@ -1526,6 +1531,8 @@ export async function startService(config, injected = {}) {
         // A disconnected HTTP client does not cancel a pending provider read.
         // Keep the writer lock and SQLite handle until all handlers are finished.
         await Promise.allSettled([...pending]);
+        identity?.close();
+        clearAdminCodes(store.db);
         await flushUsage(store.db);
         await maintenance;
         await preparing?.done;

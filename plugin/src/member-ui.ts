@@ -15,6 +15,8 @@ import type { Transport } from './transport.ts';
 
 const NS = 'http://www.w3.org/1999/xhtml';
 export const stateLabel: Record<string, string> = {
+  identity: '验证 Zotero 账号',
+  resolving: '正在确认账号授权',
   sending: '提交待确认',
   pending: '等待审批',
   approved: '已通过，正在核验设备',
@@ -274,50 +276,81 @@ export function requestForm(
   lib: any,
   userId: string,
   users?: any,
-): Promise<Contact | undefined> {
+): Promise<Contact | 'recover' | undefined> {
   return new Promise((resolve) => {
-    const ui = layout(win, '加入 ' + lib.name, '', 464, () =>
-      resolve(undefined),
-    );
+    const ui = layout(win, '加入 ' + lib.name, '', 464, () => resolve(undefined));
     const { el, body, field, choose, muted, button } = ui;
-    const site = el(
-      body,
-      'div',
-      '',
-      'site',
-    );
+    const site = el(body, 'div', '', 'site');
     el(site, 'strong', 'Zotero ID ' + userId + '　·　群组 ' + server.groupId, 'site-user');
     muted(site, 'OpenList　' + server.origin);
-    const name = field(body, '姓名', 'text'),
-      email = field(body, '联系邮箱', 'email', 200);
+    const resume = ui.block(body, 'resume-intro');
+    el(resume, 'strong', '已有授权');
+    muted(resume, '群组已开通账号恢复时，在 Zotero 官网确认原账号即可。无需再填资料或等待审批。');
+    const recover = button(
+      resume,
+      '用 Zotero 账号恢复',
+      () => {
+        resolve('recover');
+        ui.close();
+      },
+      ui.primary,
+    );
+    recover.id = 'paperbridge-recover';
+    const first = button(
+      resume,
+      '首次加入，填写申请',
+      () => {
+        resume.hidden = true;
+        formBody.hidden = false;
+        if (!name.value) name.focus();
+        else if (!email.value) email.focus();
+        else submit.focus();
+      },
+      'quiet',
+    );
+    first.id = 'paperbridge-first';
+    const formBody = ui.block(body, 'new-account');
+    formBody.hidden = true;
+    const name = field(formBody, '姓名', 'text'),
+      email = field(formBody, '联系邮箱', 'email', 200);
     const defaults = suggestedContact(users);
     name.value = defaults.name;
     email.value = defaults.email;
     name.placeholder = '管理员认识的姓名';
     email.placeholder = '你的联系邮箱';
-    const rolesRow = ui.row(body);
+    const rolesRow = ui.row(formBody);
     rolesRow.style.marginTop = '14px';
-    el(rolesRow,'span','组员 · 可上传和下载','requested');
-    const role = choose(body, '申请身份', roles, 'member');
-    const explanation = muted(body, info.member);
+    el(rolesRow, 'span', '组员 · 可上传和下载', 'requested');
+    const role = choose(formBody, '申请身份', roles, 'member');
+    const explanation = muted(formBody, info.member);
     role.parentElement.style.display = explanation.style.display = 'none';
-    button(rolesRow,'更改身份',()=>{
-      rolesRow.style.display = 'none';
-      role.parentElement.style.display = explanation.style.display = 'block';
-      role.focus();
-    },'quiet');
+    button(
+      rolesRow,
+      '更改身份',
+      () => {
+        rolesRow.style.display = 'none';
+        role.parentElement.style.display = explanation.style.display = 'block';
+        role.focus();
+      },
+      'quiet',
+    );
     role.addEventListener('change', () => {
       explanation.textContent = info[role.value as Role];
     });
     el(
-      body,
+      formBody,
       'p',
       '请核对群组与服务器地址。管理员可见申请资料和授权后的设备、同步及传输汇总。插件不记录阅读明细。',
       'privacy',
     );
-    const buttons = ui.row(body);
+    const buttons = ui.row(formBody);
     buttons.style.justifyContent = 'flex-end';
-    button(buttons, '取消', ui.close);
+    button(buttons, '返回', () => {
+      formBody.hidden = true;
+      resume.hidden = false;
+      ui.warn('');
+      recover.focus();
+    });
     const submit = button(
       buttons,
       '提交申请',
@@ -336,13 +369,24 @@ export function requestForm(
       },
       ui.primary,
     );
-    if (!name.value) name.focus();
-    else if (!email.value) email.focus();
-    else ui.done.focus();
+    recover.focus();
     submit.id = 'paperbridge-submit';
   });
 }
-export function progressPanel(win: any, h: Host, app: Application, action: (cancel: boolean) => void) {
+export function identityPanel(win: any, user: string, cancel: () => void) {
+  const ui = layout(win, '在浏览器中确认身份', 'Zotero ID ' + user, 430, cancel);
+  ui.muted(ui.body, '请在 www.zotero.org 确认与桌面相同的账号。只验证身份，不需要授予文库读写权限。');
+  ui.muted(ui.body, '完成后请切回 Zotero。不要分享验证链接。');
+  ui.button(ui.body, '取消验证', ui.close).classList.add('pb-connect');
+  return ui.close;
+}
+export function progressPanel(
+  win: any,
+  h: Host,
+  app: Application,
+  action: (cancel: boolean) => void,
+  recover: () => void,
+) {
   const status = app.current;
   if (!status) return;
   const ui = layout(
@@ -358,38 +402,100 @@ export function progressPanel(win: any, h: Host, app: Application, action: (canc
     return;
   }
   if (status.status === 'approved') {
-    muted(body, '管理员已通过。联网后会自动连接，完成前请先别添加附件。');
-    button(body, '立即连接', () => {ui.close();action(false);}, ui.primary).classList.add('pb-connect');
+    muted(body, '授权已确认。联网后会自动连接，完成前请先别添加附件。');
+    button(
+      body,
+      '立即连接',
+      () => {
+        ui.close();
+        action(false);
+      },
+      ui.primary,
+    ).classList.add('pb-connect');
     return;
   }
+  if (status.restoreOnly) {
+    if (status.status === 'resolving') {
+      muted(body, '验证结果尚未返回。插件会继续查询，不会重复申请。');
+      button(
+        body,
+        '检查连接',
+        () => {
+          ui.close();
+          action(false);
+        },
+        ui.primary,
+      ).classList.add('pb-connect');
+    } else {
+      muted(body, '用当前 Zotero 账号恢复原有权限。首次入组请返回填写申请。');
+      button(
+        body,
+        '继续验证',
+        () => {
+          ui.close();
+          recover();
+        },
+        ui.primary,
+      ).classList.add('pb-connect');
+      button(
+        body,
+        '退出恢复',
+        () => {
+          ui.close();
+          action(true);
+        },
+        'quiet',
+      );
+    }
+    return;
+  }
+  if (status.status === 'pending' && status.role !== 'admin' && status.accountRecovery !== false) {
+    const row = ui.row(body);
+    row.classList.add('pb-resume');
+    muted(row, '之前已获批？');
+    button(
+      row,
+      '用 Zotero 账号恢复',
+      () => {
+        ui.close();
+        recover();
+      },
+      'quiet',
+    ).id = 'paperbridge-recover';
+  }
   el(body, 'div', '把核对信息私发给管理员', 'verify-label');
-  const code = el(
-    body,
-    'input',
-    '',
-    'verification',
-  );
+  const code = el(body, 'input', '', 'verification');
   code.readOnly = true;
   code.value = status.code;
   code.setAttribute('aria-label', '设备核对码');
   code.addEventListener('click', () => code.select());
   muted(body, 'Zotero ID ' + status.userId + ' · 设备 ' + status.device);
-  const copy = button(body,'复制核对信息',()=>{
-    if (!ui.shade.isConnected || app.current?.device !== status.device ||
-        app.current?.code !== status.code || !app.pending) {
-      ui.close();
-      return;
-    }
-    try {
-      h.Zotero.Utilities.Internal.copyTextToClipboard(verificationText(status));
-      copy.textContent = '已复制，去私聊粘贴';
-      ui.warn('');
-    } catch {
-      code.focus();code.select();
-      ui.warn('复制失败。请手动复制核对码，并附上方 Zotero ID 私发给管理员。');
-    }
-  },ui.primary);
-  copy.id='paperbridge-copy';
+  const copy = button(
+    body,
+    '复制核对信息',
+    () => {
+      if (
+        !ui.shade.isConnected ||
+        app.current?.device !== status.device ||
+        app.current?.code !== status.code ||
+        !app.pending
+      ) {
+        ui.close();
+        return;
+      }
+      try {
+        h.Zotero.Utilities.Internal.copyTextToClipboard(verificationText(status));
+        copy.textContent = '已复制，去私聊粘贴';
+        ui.warn('');
+      } catch {
+        code.focus();
+        code.select();
+        ui.warn('复制失败。请手动复制核对码，并附上方 Zotero ID 私发给管理员。');
+      }
+    },
+    ui.primary,
+  );
+  copy.id = 'paperbridge-copy';
   muted(body, '请勿发到群里。关闭窗口后仍会自动检查审批结果。申请保留 7 天。');
   const buttons = ui.row(body);
   buttons.style.marginTop = '18px';
@@ -647,7 +753,9 @@ export async function managePanel(
           name:'我的设备', email:'当前 Zotero', status:'approved', ownerDevice:true, self:true,
           requested:'admin', role:'admin', legacy:true, usage:list.ownerUsage, clientVersion:list.ownerVersion, update:list.ownerUpdate});
       }
-      if (initial && !all.some(d=>d.status==='pending') && all.some(d=>d.status==='approved')) tab='approved';
+      const recovery=list.accountRecovery===1;
+      const dormant=recovery && Array.isArray(list.inactiveAccounts) ? list.inactiveAccounts.slice(0,128) : [];
+      if (initial && !all.some(d=>d.status==='pending') && (all.some(d=>d.status==='approved') || dormant.length)) tab='approved';
       initial=false;
       body.replaceChildren();
       meta.replaceChildren();
@@ -983,6 +1091,126 @@ export async function managePanel(
         return;
       }
       const items = all.filter((d: any) => d.status === tab);
+      function roleEditor(d:any,details:any) {
+        const own=()=>list.role==='owner' && transport.session?.membership?.role==='owner' &&
+          list.roleManagement===1 && !d.self && !d.ownerDevice && !d.legacy &&
+          d.id!==transport.session.membership.deviceId && d.userId!==String(z.Users.getCurrentUserID()) &&
+          d.status==='approved' && /^[1-9][0-9]{0,14}$/.test(d.userId) &&
+          typeof d.roleRevision==='string' && /^[0-9a-f]{64}$/.test(d.roleRevision);
+        if (!own()) return;
+        const current=d.role as Role;
+        const box=block(details,'role-editor');
+        const input=field(box,'成员角色','select');
+        input.setAttribute('aria-label',d.name+' · 设备 '+d.id.slice(0,8)+' · 成员角色');
+        const allowed=(choice:Role)=>roles.includes(choice) &&
+          (choice===current || choice==='reader' || (current==='admin' && choice==='member') ||
+          (d.canPromote===true && !(choice==='admin' && d.requiresCode)));
+        for(const choice of roles) {
+          const option=el(input,'option',names[choice]);
+          option.value=choice;
+          option.disabled=!allowed(choice);
+        }
+        input.value=current;
+        const hint=block(box,'role-help');
+        const explain=(choice:Role)=>{
+          if(choice==='admin') return '仅授予这台设备管理权限，可审批普通成员、调整同步策略。';
+          const scope=d.roleDevices>1?'该账号的 '+d.roleDevices+' 台已授权设备':'该账号';
+          const revoke=d.roleAdmins>0?'，同时撤回该账号的全部管理权限':'';
+          return scope+(choice==='reader'?'只可下载':'可以上传和下载')+revoke+'。';
+        };
+        const save=action(box,'保存角色',()=>void submit(),'primary');
+        const sync=()=>{
+          const choice=input.value as Role;
+          const changed=choice!==current && allowed(choice);
+          save.disabled=!changed;
+          hint.textContent=changed?explain(choice):d.requiresCode?
+            '恢复管理权限需在新设备上获取管理核对码。':d.canPromote!==true && current!=='admin'?
+            '设备首次连接后可提升角色。':current==='admin'?
+            '管理权限仅限已确认的设备。':'更改后无需重新申请。';
+        };
+        input.addEventListener('change',sync);
+        sync();
+        async function submit() {
+          const choice=input.value as Role;
+          const live=()=>ok() && !busy && own() && box.isConnected && choice!==current &&
+            allowed(choice) && input.value===choice;
+          if (!live()) return;
+          const who=d.name+' · Zotero ID '+d.userId+' · 设备 '+d.id.slice(0,8);
+          if (!h.Services.prompt.confirm(win,'PaperBridge · 修改成员角色',
+            who+'\n\n'+names[current]+' → '+names[choice]+'\n'+explain(choice)+
+            '\n仅修改本组的 PaperBridge 权限。确认保存？') || !live()) return;
+          busy=true;
+          save.disabled=input.disabled=true;
+          try {
+            const result=await transport.manage({action:'set-role',id:d.id,role:choice,revision:d.roleRevision});
+            if (result?.ok!==true || result.id!==d.id || result.role!==choice)
+              throw new GateError('invalid_metadata');
+            busy=false;
+            if (ok()) {
+              await reload();
+              const card=win.document.getElementById('paperbridge-device-'+d.id);
+              const next=card?.querySelector('.pb-role-editor select');
+              if (ok() && next?.value===choice) {
+                next.focus({preventScroll:true});
+                card.scrollIntoView({block:'nearest'});
+                const info=card.querySelector('.pb-role-help');
+                info.textContent='已保存。对方点「检查服务连接」即可刷新。';
+                info.setAttribute('role','status');
+              }
+            }
+          } catch(e) {
+            if (ok()) error(e);
+          } finally {
+            busy=false;
+            if (box.isConnected) {input.disabled=false;sync();}
+          }
+        }
+      }
+      async function confirmAdmin(d:any,parent:any) {
+        const allowed=()=>ok() && !busy && parent.isConnected && recovery && list.role==='owner' &&
+          transport.session?.membership?.role==='owner' && d.status==='approved' &&
+          d.id!==transport.session.membership.deviceId && d.role==='member' && d.viaAccount===true &&
+          d.adminChallenge===true && !d.legacy;
+        if (!allowed()) return;
+        const input={value:''};
+        const who=d.name+' · Zotero ID '+d.userId+' · 设备 '+d.id.slice(0,8);
+        if (!h.Services.prompt.prompt(win,'PaperBridge · 核对管理员设备',
+          who+'\n请输入本人从这台设备发来的 10 位管理核对码。',input,null,{value:false}) || !allowed())return;
+        const code=input.value.trim().toUpperCase();
+        if (!/^[A-F0-9]{10}$/.test(code)) {
+          ui.warn('请输入新设备上的 10 位管理核对码。');
+          return;
+        }
+        if (!h.Services.prompt.confirm(win,'PaperBridge · 确认管理权限',
+          who+'\n\n仅授予这台设备管理员权限，可审批普通成员、撤销普通成员权限和修改同步策略。主管理员权限仍留在原设备。确认授予？') ||
+          !allowed()) return;
+        busy=true;
+        try {
+          await transport.manage({action:'confirm-admin',id:d.id,code});
+          busy=false;
+          if (ok()) await reload();
+          await transport.validateConnection(true);
+          refresh();
+        } catch(e) { if(ok())error(e); }
+        finally {busy=false;}
+      }
+      async function revokeAccount(target:any, id:string, parent:any) {
+        if (!recovery || !ok() || busy || !parent.isConnected || target.self ||
+            String(target.userId)===String(z.Users.getCurrentUserID()) ||
+            !/^[0-9a-f-]{36}$/.test(id)) return;
+        if (!h.Services.prompt.confirm(win,'PaperBridge · 撤销账号权限',
+          target.name+' · Zotero ID '+target.userId+'\n\n该账号在本组的所有设备将失去访问权限，未完成的申请也会取消。再次加入需要重新审批。已下载的文件会保留。确认撤销？')) return;
+        if (!ok() || busy || !parent.isConnected) return;
+        busy=true;
+        try {
+          await transport.manage({action:'revoke-account',id});
+          busy=false;
+          if (ok()) await reload();
+          await transport.validateConnection(true);
+          refresh();
+        } catch (e) { if (ok()) error(e); }
+        finally {busy=false;}
+      }
       const papers = groupPapers(list.stats);
       if (tab === 'approved' && list.stats?.version === 1) {
         const info = block(content,'paper-scope');
@@ -1055,10 +1283,12 @@ export async function managePanel(
         const pending = d.status === 'pending';
         const role = (pending ? d.requested : d.role) as Role;
         if (!roles.includes(role)) continue;
+        const ownBackup=recovery && !pending && list.role==='owner' && d.self && d.mayRemoveSelfDevice &&
+          d.id!==me?.deviceId && !d.ownerDevice;
         async function decide(action: 'approve' | 'reject' | 'revoke', code?: any, select?: any) {
-          if (!ok() || busy || !card.isConnected || d.legacy || d.self ||
+          if (!ok() || busy || !card.isConnected || d.legacy || (d.self && !ownBackup) ||
               (d.ownerOnly && list.role !== 'owner') || (action === 'revoke' ? pending : !pending)) return;
-          const payload: Record<string, string> = { id: d.id, action };
+          const payload: Record<string, string> = { id: d.id, action: recovery && action==='revoke' ? 'remove-device' : action };
           const approve = action === 'approve';
           if (approve) {
             if (!code || !select) return;
@@ -1071,10 +1301,11 @@ export async function managePanel(
             }
           }
           const verb = approve
-            ? '授予「' + names[payload.role as Role] + '」'
+            ? '授予「' + names[payload.role as Role] + '」'+(recovery ?
+              '。本人以后验证 Zotero 账号即可在其他设备恢复'+(payload.role==='admin'?'组员权限，管理权限仅限此次设备':'相应的文献权限') : '')
             : pending
               ? '拒绝本次申请'
-              : '撤销该设备权限';
+              : recovery ? '只移除这台设备，保留账号授权。本人以后仍可重新验证并接入' : '撤销该设备权限';
           if (
             !h.Services.prompt.confirm(
               win,
@@ -1108,6 +1339,8 @@ export async function managePanel(
           head.classList.add('pb-approved');
           const roleLabel = d.ownerDevice ? names.owner : names[role];
           block(person, 'role', roleLabel);
+          if (recovery && list.role==='owner' && d.adminChallenge===true && role==='member' && d.viaAccount===true)
+            block(identity,'device-id','待确认管理权限');
           if (repeated.has(d.userId) || (d.legacy && !d.ownerDevice))
             block(identity,'device-id','设备 ' + d.id.slice(0,8));
           const view = list.stats?.version === 1 ? usageView(list.stats, d.usage) : undefined;
@@ -1148,7 +1381,7 @@ export async function managePanel(
             status.title=health?.failed ? health.result : '自动更新 · '+(health?.automatic ?? '未上报');
           }
           if (!build.childNodes.length) build.textContent='—';
-          const allowed = !d.legacy && !d.self && (!d.ownerOnly || list.role === 'owner');
+          const allowed = !d.legacy && (!d.self || ownBackup) && (!d.ownerOnly || list.role === 'owner');
           const toggle = action(head, '详情', () => {
             if (!ok() || busy) return;
             if (expanded.has(d.id)) expanded.delete(d.id);
@@ -1313,13 +1546,24 @@ export async function managePanel(
             if (d.email && !d.ownerDevice) pair(d.legacy?'设备来源':'联系邮箱',d.email);
             pair('Zotero ID', String(d.userId));
             pair('设备编号', d.id.slice(0,8));
+            if (Number.isSafeInteger(d.roleChangedAt) && d.roleChangedAt>0 && d.roleChangedAt<=8640000000000000)
+              pair('角色修改',date(d.roleChangedAt,list.stats?.now || Date.now()));
+            if (recovery && !d.legacy) pair('接入方式',d.viaAccount ? 'Zotero 账号恢复' : '管理员审批');
+            if (recovery && d.role==='admin' && Number.isSafeInteger(d.adminConfirmedAt) &&
+                d.adminConfirmedAt>0 && d.adminConfirmedAt<=8640000000000000)
+              pair('管理确认',date(d.adminConfirmedAt,list.stats?.now || Date.now()));
             if (!d.legacy && Number.isSafeInteger(d.created) && d.created > 0 && d.created <= 8640000000000000)
               pair('申请时间', date(d.created, list.stats?.now || Date.now()));
             const actions=details.querySelector('.pb-update-action');
             if (actions) details.appendChild(actions);
             if (allowed) {
+              roleEditor(d,details);
               const group = block(details, 'device-actions');
-              action(group, '撤销权限', () => void decide('revoke'), 'danger');
+              if (recovery && list.role==='owner' && d.adminChallenge===true && role==='member' && d.viaAccount===true)
+                action(group,'确认管理权限',()=>void confirmAdmin(d,group),'quiet');
+              action(group, recovery?'移除这台设备':'撤销权限', () => void decide('revoke'), 'danger');
+              if (recovery && d.accountId)
+                action(group,'撤销账号权限',()=>void revokeAccount(d,d.accountId,group),'danger');
             } else if (!d.legacy) {
               block(details, 'hint', d.self ? '本人设备，不能自行撤销。' : '需要主管理员处理。');
             }
@@ -1335,14 +1579,17 @@ export async function managePanel(
           year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
         }));
         block(head, 'role', '申请身份　'+names[role]);
+        if (d.previouslyApproved===true)
+          block(card,'hint','该账号已有授权。请让本人在申请进度里点「用 Zotero 账号恢复」，无需再次审批。');
         if (d.self || (d.ownerOnly && list.role !== 'owner')) {
           block(card, 'hint', d.self ? '本人设备，不能自行审批或撤销。' : '需要主管理员处理。').style.marginTop = '12px';
           continue;
         }
         const fields = block(card, 'actions');
         const select = field(fields, '授予身份', 'select');
-        for (const id of roles.slice(0, roles.indexOf(role) + 1)) el(select, 'option', names[id]).value = id;
-        select.value = role;
+        const ceiling=d.readerOnly===true?'reader':role;
+        for (const id of roles.slice(0, roles.indexOf(ceiling) + 1)) el(select, 'option', names[id]).value = id;
+        select.value = ceiling;
         const code = field(fields, '设备核对码', 'text', 11);
         fieldsByDevice.set(d.id,code);
         code.placeholder = '粘贴核对信息';
@@ -1361,6 +1608,16 @@ export async function managePanel(
         const actions = block(fields, 'buttons');
         action(actions, '拒绝', () => void decide('reject'), 'danger');
         action(actions, '通过', () => void decide('approve', code, select), 'primary');
+      }
+      if (tab==='approved' && dormant.length) {
+        block(content,'instructions','以下账号已获批，当前没有已连接的设备。本人可通过 Zotero 恢复接入。');
+        for (const d of dormant) {
+          if (!d || !['reader','member'].includes(d.role) || !/^[1-9]\d{0,14}$/.test(d.userId)) continue;
+          const row=ui.row(content);
+          row.classList.add('pb-resume');
+          block(row,'hint',d.name+' · '+names[d.role as Role]+' · Zotero ID '+d.userId);
+          if (!d.self) action(row,'撤销账号权限',()=>void revokeAccount(d,d.id,row),'danger');
+        }
       }
       if (tab === 'approved' && items.length) {
         const note = list.stats?.version === 1

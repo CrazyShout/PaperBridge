@@ -28,6 +28,8 @@ SOURCE = re.compile(
 PRIVATE = re.compile(
     rb'-----BEGIN (?:OPENSSH |RSA |EC )?PRIVATE KEY-----'
     rb'|(?:gh[pousr]_|github_pat_)[0-9A-Za-z_]{30,}'
+    rb'|(?:clientSecret|oauth_token_secret|oauth_verifier|oauth_token|oauth_consumer_secret)["\x27]?'
+    rb'(?:\s*:\s*["\x27]|\s*=\s*["\x27]?)[A-Za-z0-9._~%-]{12,}'
     rb'|["\x27]?(?:sessionToken|access_token|refresh_token|openlistToken|apiKey|Zotero-API-Key|token)["\x27]?'
     rb'\s*[:=]\s*["\x27][a-zA-Z0-9_/-]{24,}["\x27]'
     rb'|(?:/Users/|/home/)[a-zA-Z0-9._-]+/(?:work|Documents|Library|\.local)/'

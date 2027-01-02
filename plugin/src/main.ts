@@ -2,7 +2,7 @@ import { canRepair, eligibleLocal, gapLimit, localPage, matchesGap, type GapList
 import { groupChoices, packagedProfile, receiptDelay, type GroupSource } from './join.ts';
 import { includesType, policyModes } from './policy.ts';
 import { Application, names, storeReceipt, exportServer } from './applications.ts';
-import { stateLabel, chooseGroup, requestForm, progressPanel, managePanel, uploadsPanel, upgradePanel, transferPanel, type TransferView, closePanel } from './member-ui.ts';
+import { stateLabel, chooseGroup, requestForm, identityPanel, progressPanel, managePanel, uploadsPanel, upgradePanel, transferPanel, type TransferView, closePanel } from './member-ui.ts';
 export { runKeygen } from './invitation.ts';
 export { startUpdateChecks } from './updates.ts';
 import { addUpdateAction, watchHostUpdates, notifyUpdate } from './updates.ts';
@@ -1715,6 +1715,9 @@ export class Controller {
       const packageMenu=doc.getElementById('paperbridge-package');
       if(packageMenu)packageMenu.hidden=member?.role!=='owner';
       const manage=doc.getElementById('paperbridge-manage');
+      const confirmAdmin=doc.getElementById('paperbridge-admin-code');
+      if(confirmAdmin)confirmAdmin.hidden=!(member?.adminEligible && member.role==='member' &&
+        this.transport.session?.groups[0]?.write && !this.restartRequired && !this.needsUpdate());
       if(manage){
        manage.hidden=!admin;
        manage.setAttribute('label','成员管理…'+(member?.pending?'（待审批 '+member.pending+'）':''));
@@ -2145,6 +2148,21 @@ export class Controller {
           await uploadsPanel(window,c.h,transport,group,live);
         });
         add('paperbridge-manage','成员管理…',()=>c.showManagement(window));
+        add('paperbridge-admin-code','获取管理核对码…',async()=>{
+          const live=()=>{
+            const member=c.membership();
+            return c.running && c.windows.has(window) && !c.restartRequired && !c.needsUpdate() &&
+              member?.role==='member' && member.adminEligible && member.deviceId===c.config.profileId &&
+              !!transport.session?.groups[0]?.write;
+          };
+          if (!live()) throw new GateError('permission_denied');
+          const code=await transport.adminCode();
+          if (!live()) return;
+          c.h.Services.prompt.alert(window,'PaperBridge · 管理核对码',
+            'Zotero ID '+c.config.expectedUserId+' · 设备 '+c.config.profileId.slice(0,8)+
+            '\n\n'+code+'　有效期 5 分钟\n\n仅在你需要管理权限时，把设备编号和核对码私下交给主管理员。'+
+            '确认后请点「检查服务连接」。');
+        },extra);
       }
       addUpdateAction(c.h, window, extra);
       add('paperbridge-check', '检查服务连接', async () => {
@@ -2420,7 +2438,7 @@ export class Onboarding {
   private tick() {
     if (this.timer) this.h.clearTimeout(this.timer);
     this.timer = undefined;
-    if (this.stopped || this.current || !this.app.pending || !this.windows.size) return;
+    if (this.stopped || this.current || !this.app.pending || this.app.needsIdentity || !this.windows.size) return;
     const delay = this.app.current ? receiptDelay(this.rounds, this.failures) : 60000;
     this.timer = this.h.setTimeout(() => {
       const win = this.windows.keys().next().value;
@@ -2539,7 +2557,7 @@ export class Onboarding {
     if (this.current || this.stopped || !this.app.current) return;
     progressPanel(win, this.h, this.app, (cancel) => {
       void this.connect(win, cancel ? 'cancel' : 'refresh');
-    });
+    },()=>void this.connect(win,'recover'));
   }
   private notify(text: string) {
     const Notice = this.h.Zotero.ProgressWindow;
@@ -2550,7 +2568,7 @@ export class Onboarding {
     n.show();
     n.startCloseTimer(15000);
   }
-  async connect(win: any, action: 'start' | 'quick' | 'auto' | 'refresh' | 'cancel' = 'start') {
+  async connect(win: any, action: 'start' | 'quick' | 'auto' | 'refresh' | 'cancel' | 'recover' = 'start') {
     if (this.stopped || this.current || this.connecting) return;
     this.connecting = true;
     this.labels();
@@ -2563,6 +2581,10 @@ export class Onboarding {
         return;
       }
       let config: Config | undefined;
+      const wait=(cancel:()=>void)=>{
+        if (this.stopped || !this.windows.has(win) || !this.app.current) throw new GateError('plugin_stopped');
+        return identityPanel(win,this.app.current.userId,cancel);
+      };
       if (action === 'start' || action === 'quick') {
         const user = String(z.Users.getCurrentUserID() || '');
         const active = () => !this.stopped && this.windows.has(win) && String(z.Users.getCurrentUserID() || '') === user;
@@ -2605,8 +2627,10 @@ export class Onboarding {
           if (!form || !active()) return;
           boundGroup(this.h, user, server.groupId);
           this.retryAt = this.rounds = this.failures = 0;
-          config = await this.app.submit(server, form);
+          config = form==='recover' ? await this.app.recover(server,wait) : await this.app.submit(server,form);
         }
+      } else if (action==='recover') {
+        config=await this.app.recover(undefined,wait);
       } else {
         config = await this.app.poll(action === 'cancel');
         this.retryAt = this.failures = 0;
@@ -2664,7 +2688,10 @@ export class Onboarding {
         if (required!==previous || action!=='auto')
           upgradePanel(win,this.h,required,()=>!this.stopped && this.windows.has(win) &&
             this.upgradeNeeded===required && (!this.app.pending || !!this.app.current));
-      } else if (!this.stopped && action !== 'auto') {
+      } else if (!this.stopped && action !== 'auto' && this.windows.has(win) &&
+          e instanceof GateError && e.code==='identity_cancelled') {
+        this.show(win);
+      } else if (!this.stopped && action !== 'auto' && this.windows.has(win)) {
         s.prompt.alert(
           win,
           'PaperBridge',

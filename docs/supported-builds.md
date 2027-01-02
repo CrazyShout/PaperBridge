@@ -1,6 +1,6 @@
 # Supported Zotero builds
 
-PaperBridge 0.21.1 targets stable Zotero desktop releases from 10.0.11 through 11.x on macOS and Windows x64. The XPI and update feed declare the same limits. A different numeric BuildID inside this range no longer requires a plugin release just to recognize the number.
+PaperBridge 0.22.0 targets stable Zotero desktop releases from 10.0.11 through 11.x on macOS and Windows x64. The XPI and update feed declare the same limits. A different numeric BuildID inside this range no longer requires a plugin release just to recognize the number.
 
 ## What happens on upgrade
 
@@ -11,16 +11,16 @@ PaperBridge 0.21.1 targets stable Zotero desktop releases from 10.0.11 through 1
 
 Zotero enforces the declared maximum in stable distributions. Follow the [official compatibility guidance](https://www.zotero.org/support/dev/zotero_11_for_developers#updating_plugin_compatibility). Before a new major, test the announced candidate and release a compatible plugin while the previous major is still in use. Never set an unlimited maximum. The connected plugin can warn when the host announces a pending update outside the range. An external installer may give no warning.
 
-## Natively tested in PaperBridge 0.21.1
+## Natively tested in PaperBridge 0.22.0
 
 | Zotero | Platform | BuildID | Coverage |
 | --- | --- | --- | --- |
-| 11.0.1 | macOS | `20261230132535` | Upgrade from 10, existing approval, remote read, library tabs and reader windows |
-| 11.0.1 | Windows 11 x64 | `20261230184442` | Upgrade from 10, existing approval, remote read, library tabs and reader windows |
-| 11.0 | macOS | `20261221135807` | Package, daily workflow, library tabs, reader and group isolation |
-| 11.0 | Windows 11 x64 | `20261221185920` | Package, daily workflow, library tabs, reader and group isolation |
-| 10.0.11 | macOS | `20261216160235` | Package, daily workflow, reader, group isolation and migration baseline |
-| 10.0.11 | Windows 11 x64 | `20261216210303` | Package, daily workflow, reader, group isolation and migration baseline |
+| 11.0.1 | macOS | `20261230132535` | Native plugin upgrade, account recovery, member roles, library tabs and reader windows |
+| 11.0.1 | Windows 11 x64 | `20261230184442` | Native plugin upgrade, account recovery, member roles, library tabs and reader windows |
+| 11.0 | macOS | `20261221135807` | Package, daily workflow, role editor, library tabs, reader and group isolation |
+| 11.0 | Windows 11 x64 | `20261221185920` | Package, daily workflow, role editor, library tabs, reader and group isolation |
+| 10.0.11 | macOS | `20261216160235` | Native plugin upgrade, role editor, reader and group isolation |
+| 10.0.11 | Windows 11 x64 | `20261216210303` | Native plugin upgrade, role editor, reader and group isolation |
 
 See [validation scope](validation.md) for the distinction between fixtures, direct native tests and the separate two-account trial. This table covers the daily XPI. The legacy standalone Windows launcher downloads a pinned 10.0.11 executable. It is unnecessary for an existing Zotero installation.
 

@@ -1,5 +1,6 @@
 import { meets, stableVersion, versionHeader } from './client-version.ts';
 import { saveTeamPackage } from './join.ts';
+import { openIdentity, type WaitForIdentity } from './account-login.ts';
 import { GateError } from '../../shared/model.ts';
 import { Files } from './files.ts';
 import type { Host, Config } from './host.ts';
@@ -30,6 +31,8 @@ type Pending = {
   submitted: boolean;
   status: string;
   created: number;
+  restoreOnly?: true;
+  accountRecovery?: boolean;
 };
 const guid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const terminal = ['expired', 'rejected', 'cancelled', 'revoked'];
@@ -48,21 +51,35 @@ export function validForm(form: Contact) {
   )
     throw new GateError('invalid_application');
 }
-async function api(h: Host, pending: Pending, action: 'apply' | 'status' | 'cancel', includeVersion = false): Promise<any> {
+type Action = 'apply' | 'status' | 'cancel' | 'account-start' | 'account-finish';
+type Proof = { oauthToken: string; verifier: string };
+async function api(
+  h: Host,
+  pending: Pending,
+  action: Action,
+  proof?: Proof,
+  includeVersion = false,
+): Promise<any> {
   const { server: s, profileId: requestId, userId, token, device, form } = pending;
   const id = { siteId: s.siteId, groupId: s.groupId, requestId };
   const apply = action === 'apply';
-  const body = apply
-    ? {
-        ...id,
-        userId,
-        name: form.name,
-        email: form.email,
-        requested: form.requested,
-        device,
-        bearerHash: tokenDigest(h, token),
-      }
-    : { ...id, action };
+  const account = action === 'account-start' || action === 'account-finish';
+  if (apply && pending.restoreOnly) throw new GateError('invalid_application');
+  const material =
+    apply || account
+      ? {
+          ...id,
+          userId,
+          requested: form.requested,
+          device,
+          bearerHash: tokenDigest(h, token),
+        }
+      : undefined;
+  const body = account
+    ? { ...material, action, ...proof }
+    : apply
+      ? { ...material, name: form.name, email: form.email }
+      : { ...id, action };
   const abort = new (h.Zotero.getMainWindow().AbortController)();
   const timer = h.setTimeout(() => abort.abort(), 40000);
   try {
@@ -72,8 +89,12 @@ async function api(h: Host, pending: Pending, action: 'apply' | 'status' | 'canc
       credentials: 'omit',
       cache: 'no-store',
       referrerPolicy: 'no-referrer',
-      headers: { ...versionHeader(h.pluginVersion), Authorization: 'Bearer ' + pending.receipt, 'Content-Type': 'application/json' },
-      body: JSON.stringify(includeVersion ? {...body,clientVersion:h.pluginVersion} : body),
+      headers: {
+        ...versionHeader(h.pluginVersion),
+        Authorization: 'Bearer ' + pending.receipt,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(includeVersion || account ? { ...body, clientVersion: h.pluginVersion } : body),
       signal: abort.signal,
     });
     if (!r.ok) {
@@ -83,14 +104,24 @@ async function api(h: Host, pending: Pending, action: 'apply' | 'status' | 'canc
         // Pre-0.19 allowlisted reverse proxies may strip the new header.
         // Only a 426 from the group can opt in to a single idempotent retry
         // with the same request ID. Never change the body sent to old servers.
-        if (!includeVersion && meets(h.pluginVersion,minimum) &&
-            String(h.Zotero.Users.getCurrentUserID()||'')===userId)
-          return api(h,pending,action,true);
-        const e = new GateError('update_required',300000);
+        if (
+          !includeVersion &&
+          !account &&
+          meets(h.pluginVersion, minimum) &&
+          String(h.Zotero.Users.getCurrentUserID() || '') === userId
+        )
+          return api(h, pending, action, undefined, true);
+        const e = new GateError('update_required', 300000);
         if (stableVersion(minimum)) e.minimum = minimum;
         throw e;
       }
+      if (account && [400, 403, 404].includes(r.status)) {
+        if (action === 'account-start' && r.status !== 403) throw new GateError('identity_disabled');
+        throw new GateError(r.status === 404 ? 'account_not_approved' : 'identity_denied');
+      }
       const retry = Number(r.headers?.get('Retry-After'));
+      if (account && r.status === 503 && retry > 0)
+        throw new GateError('identity_busy', Math.min(120, Math.ceil(retry)) * 1000);
       throw new GateError(
         (
           {
@@ -122,7 +153,16 @@ async function api(h: Host, pending: Pending, action: 'apply' | 'status' | 'canc
     }
     const data = JSON.parse(text + decoder.decode());
     if (
+      action === 'account-start' &&
+      data?.kind === 'paperbridge-identity-v1' &&
+      data.requestId === requestId &&
+      typeof data.oauthToken === 'string' &&
+      /^[A-Za-z0-9._~-]{12,256}$/.test(data.oauthToken)
+    )
+      return { oauthToken: data.oauthToken };
+    if (
       !data ||
+      (account && data.status !== 'approved') ||
       data.kind !== 'paperbridge-receipt-v2' ||
       data.requestId !== requestId ||
       data.siteId !== s.siteId ||
@@ -157,6 +197,8 @@ export class Application {
     submitted: boolean;
     device: string;
     code: string;
+    restoreOnly?: boolean;
+    accountRecovery?: boolean;
   };
   private busy = false;
   grantedRole?: Role;
@@ -174,6 +216,9 @@ export class Application {
   }
   get pending() {
     return !!this.row && !terminal.includes(this.row.status);
+  }
+  get needsIdentity() {
+    return this.row?.status === 'identity';
   }
   get current() {
     const row = this.row;
@@ -199,7 +244,9 @@ export class Application {
       role: row.form.requested,
       group: row.server.groupId,
       status: row.status,
-      device: row.profileId.slice(0,8),
+      restoreOnly: !!row.restoreOnly,
+      accountRecovery: row.accountRecovery,
+      device: row.profileId.slice(0, 8),
       submitted: row.submitted,
       created: row.created,
     };
@@ -238,10 +285,24 @@ export class Application {
     checkServerProfile(r.server);
     if (typeof r.submitted !== 'boolean' || !r.form || !roles.includes(r.form.requested))
       throw new GateError('invalid_config');
+    if (
+      r.restoreOnly !== undefined &&
+      (r.restoreOnly !== true ||
+        !r.submitted ||
+        r.form.requested !== 'member' ||
+        !['identity', 'resolving', 'approved'].includes(r.status))
+    )
+      throw new GateError('invalid_config');
     if (!r.submitted) validForm(r.form);
     if (
       !guid.test(r.profileId) ||
-      !['pending', 'sending', 'approved', ...terminal].includes(r.status) ||
+      ![
+        'pending',
+        'sending',
+        'approved',
+        ...terminal,
+        ...(r.restoreOnly ? ['identity', 'resolving'] : []),
+      ].includes(r.status) ||
       ![r.receipt, r.token].every((v) => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)) ||
       typeof r.userId !== 'string' ||
       !/^[1-9][0-9]{0,14}$/.test(r.userId) ||
@@ -251,12 +312,12 @@ export class Application {
       throw new GateError('invalid_config');
     this.row = r;
   }
-  async submit(server: ServerProfile, form: Contact) {
+  private async prepare(server: ServerProfile, form: Contact, restoring = false) {
     if (this.busy || this.pending) throw new GateError('pending_application');
     this.busy = true;
     try {
       checkServerProfile(server);
-      validForm(form);
+      if (!restoring) validForm(form);
       const h = this.h,
         z = h.Zotero,
         win = z.getMainWindow(),
@@ -289,8 +350,9 @@ export class Application {
         token: secret(),
         receipt: secret(),
         created: Date.now(),
-        status: 'sending',
-        submitted: false,
+        status: restoring ? 'identity' : 'sending',
+        submitted: restoring,
+        ...(restoring ? { restoreOnly: true as const } : {}),
       };
       this.live(r);
       await this.write(this.path, JSON.stringify(r), !this.row && !this.closed);
@@ -299,9 +361,16 @@ export class Application {
     } finally {
       this.busy = false;
     }
+  }
+  async submit(server: ServerProfile, form: Contact) {
+    await this.prepare(server, form);
     return this.poll();
   }
-  async poll(cancel = false): Promise<Config | undefined> {
+  async recover(server: ServerProfile | undefined, waiting: WaitForIdentity) {
+    if (server) await this.prepare(server, { name: '', email: '', requested: 'member' }, true);
+    return this.poll(false, waiting);
+  }
+  async poll(cancel = false, waiting?: WaitForIdentity): Promise<Config | undefined> {
     if (this.busy || !this.row || !this.pending) return;
     this.busy = true;
     try {
@@ -311,8 +380,39 @@ export class Application {
       this.live(r);
       let response;
       try {
-        response = await api(h, r, cancel ? 'cancel' : r.submitted ? 'status' : 'apply');
+        if (waiting) {
+          if (r.form.requested === 'admin' || !r.submitted || !['pending', 'identity'].includes(r.status))
+            throw new GateError('invalid_application');
+          const start = await api(h, r, 'account-start');
+          this.live(r);
+          if (start.kind !== 'paperbridge-receipt-v2') {
+            const verifier = await openIdentity(h, start.oauthToken, () => this.live(r), waiting);
+            this.live(r);
+            // A lost response may mean the server has already granted access.
+            // Only retry /receipt. Never turn recovery into a manual application.
+            if (r.restoreOnly) {
+              await this.write(this.path, JSON.stringify({ ...r, status: 'resolving' }));
+              r.status = 'resolving';
+            }
+            this.live(r);
+            response = await api(h, r, 'account-finish', { oauthToken: start.oauthToken, verifier });
+          } else response = start;
+        } else if (r.status === 'identity') {
+          if (!cancel) return;
+          response = { status: 'cancelled' };
+        } else response = await api(h, r, cancel ? 'cancel' : r.submitted ? 'status' : 'apply');
       } catch (error: any) {
+        if (
+          !cancel &&
+          r.restoreOnly &&
+          r.status === 'resolving' &&
+          ['request_missing', 'identity_denied', 'account_not_approved', 'identity_busy'].includes(error.code)
+        ) {
+          this.live(r);
+          await this.write(this.path, JSON.stringify({ ...r, status: 'identity' }));
+          r.status = 'identity';
+          if (error.code === 'request_missing') return;
+        }
         if (!(cancel && error.code === 'request_missing')) throw error;
         response = { status: 'cancelled' };
       }
@@ -342,12 +442,15 @@ export class Application {
         await h.IOUtils.remove(folder, { ignoreAbsent: true }).catch(() => {});
         return;
       }
-      if (!r.submitted || r.status !== response.status) {
+      if (r.restoreOnly && response.status !== 'approved') throw new GateError('invalid_receipt');
+      const accountRecovery = response.accountRecovery === 1;
+      if (!r.submitted || r.status !== response.status || accountRecovery !== r.accountRecovery) {
         // Only an unacknowledged submission needs contact data for a retry.
         const updated = {
           ...r,
           submitted: true,
           status: response.status,
+          accountRecovery,
           form: { name: '', email: '', requested: r.form.requested },
         };
         await this.write(this.path, JSON.stringify(updated));
@@ -473,7 +576,11 @@ export async function exportServer(
     if (result === picker.returnReplace) throw new GateError('new_package');
     if (result !== picker.returnOK || !active()) return;
     await saveTeamPackage(h, picker.file, data, active);
-    h.Services.prompt.alert(win, 'PaperBridge', '只把这个 XPI 私发给组员。包内有本组的服务器地址和公钥，不含个人授权。组员安装后点「加入群组」即可申请。');
+    h.Services.prompt.alert(
+      win,
+      'PaperBridge',
+      '只把这个 XPI 私发给组员。包内有本组的服务器地址和公钥，不含个人授权。组员安装后点「加入群组」即可申请。',
+    );
     return;
   }
   picker.init(win, '保存可供本组共用的 PaperBridge 设置', picker.modeSave);

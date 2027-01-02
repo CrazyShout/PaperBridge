@@ -1,10 +1,20 @@
 # Install in an existing Zotero library
 
+## Account recovery in 0.22.0
+
+An existing installation keeps its binding. For a fresh profile on a service that has [enabled recovery](operations.md#account-recovery-in-0220), sign in to Zotero, sync the group and use the team XPI or import the group's shared settings. Choose **用 Zotero 账号恢复** and confirm the same account in the browser on that computer. Do not share the link or grant personal library access. The same button can finish a previously submitted member or reader request. Check the connection and open a known file. A new device gets separate credentials and no automatic administrative privileges.
+
+For the first approval choose **首次加入，填写申请**. This remains available if recovery is disabled. Never copy a profile to prove identity.
+
+## Manage existing members
+
+Only the pinned PaperBridge owner can edit roles. Open Tools → PaperBridge → 成员管理 → 已授权 → 详情, verify the name, Zotero account and device number, choose 成员角色 and click 保存角色. Confirm the scope. Administrator access applies to the selected, connected device. Switching to member or reader removes management on all devices for that account and sets the corresponding attachment access for this group. The member can use 检查服务连接 to see the change immediately. Zotero group settings are unchanged.
+
 ## Recover after a Zotero 11 upgrade
 
-Use Tools → Plugins in Zotero, even if the PaperBridge menu is missing. Check for updates or use the gear menu → Install Plugin From File… to install the [0.21.1 XPI](https://github.com/CrazyShout/PaperBridge/releases/download/v0.21.1/PaperBridge-0.21.1.xpi) over the old copy. Leave it zipped. Keep the original profile and binding. Enable the plugin if you previously switched it off yourself. Restart, choose Tools → PaperBridge → 检查服务连接 and open a published PDF. An already authorized device needs no new request.
+Use Tools → Plugins in Zotero, even if the PaperBridge menu is missing. Check for updates or use the gear menu → Install Plugin From File… to install the [0.22.0 XPI](https://github.com/CrazyShout/PaperBridge/releases/download/v0.22.0/PaperBridge-0.22.0.xpi) over the old copy. Leave it zipped. Keep the original profile and binding. Enable the plugin if you previously switched it off yourself. Restart, choose Tools → PaperBridge → 检查服务连接 and open a published PDF. An already authorized device needs no new request.
 
-The same XPI has been tested on macOS and Windows 11 x64 with Zotero 10.0.11, 11.0 and 11.0.1. No service change is required for this fix.
+The same XPI has been tested on macOS and Windows 11 x64 with Zotero 10.0.11, 11.0 and 11.0.1. The compatibility fix works with the previous service. Upgrade the service for account recovery and role editing.
 
 ### Group paper totals in 0.21.0
 
@@ -54,7 +64,7 @@ Administrators can open 成员管理… → 已授权 to see current PDF availab
 
 ### Team installer from 0.16.1
 
-The owner can export a private team XPI from Tools → PaperBridge → 导出组内安装包…. After joining the Zotero group, install that single file. Check the group, service address and editable contact fields. Submit the request and privately send the copied message to the administrator. The administrator checks the sender, pastes the message into the approval panel and confirms the role. Members connect automatically after approval. Each device needs its own approval.
+The owner can export a private team XPI from Tools → PaperBridge → 导出组内安装包…. After joining the Zotero group, install that single file. Check the group, service address and editable contact fields. Submit the request and privately send the copied message to the administrator. The administrator checks the sender, pastes the message into the approval panel and confirms the role. Members connect automatically after approval. Services without account recovery require one approval per device.
 
 The team XPI contains the server address and public host key. Keep it inside the group. The public build has no deployment data and retains manual import. Once bound, upgrades use the existing local binding. If the public build replaces a team installer before an application starts, import the shared profile or install a fresh team package.
 
@@ -81,8 +91,8 @@ With the 0.16 service, authorized managers can see recent device activity, direc
 Use a [supported desktop build](supported-builds.md) on macOS or Windows 11 x64. Windows requires the OpenSSH Client optional feature. Install the same verified XPI on either platform. For [device approvals](membership.zh-CN.md), ask the [operator](operations.md) for the shared server profile. Legacy deployments can use private invitations.
 
 1. Join the group. Sign in to the usual Zotero profile and sync data until the group appears. Wait for the current sync to finish.
-2. Open Tools → Plugins → gear → Install Plugin From File… and choose the unextracted [PaperBridge 0.21.1 XPI](https://github.com/CrazyShout/PaperBridge/releases/download/v0.21.1/PaperBridge-0.21.1.xpi). Both platforms use the same XPI.
-3. Choose Tools → PaperBridge → 导入服务器设置或邀请… and verify the group, sender and destination. With a shared profile, enter your name, contact email and requested role. Send your numeric Zotero ID and ten-character device code to the administrator through a known private channel. Check 申请进度 or let the plugin poll while open. Each device needs approval. A legacy single-device invitation instead activates on confirmation and should be discarded after use.
+2. Open Tools → Plugins → gear → Install Plugin From File… and choose the unextracted [PaperBridge 0.22.0 XPI](https://github.com/CrazyShout/PaperBridge/releases/download/v0.22.0/PaperBridge-0.22.0.xpi). Both platforms use the same XPI.
+3. Choose Tools → PaperBridge → 导入服务器设置或邀请… and verify the group, sender and destination. For a first application with shared settings, enter your name, contact email and requested role. Send your numeric Zotero ID and ten-character device code to the administrator through a known private channel. Check 申请进度 or let the plugin poll while open. On sites with account recovery, returning members can choose 用 Zotero 账号恢复. Sites without recovery still review each device. A legacy single-device invitation activates on confirmation and should be discarded after use.
 4. Use 检查服务连接 to check service access. Start Zotero normally next time. Keep your existing global sync preferences. The plugin intercepts native file transfer for the invited group while active. Other groups and the personal library retain their previous behavior.
 5. Open the PaperBridge status to check the current group policy. After approval, add an authorized stored file to the group from this desktop. Zotero syncs metadata first. In automatic mode, eligible new attachments then upload without a menu action. Double-click a paper’s attachment on the other device to fetch it. For an older attachment or manual mode, sync the record, then select the attachment or a note with embedded images and choose 发布所选附件…. Add a new attachment for a revision.
 

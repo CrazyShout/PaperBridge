@@ -48,7 +48,15 @@ def run(executable, root):
                    cwd=executable.parent, capture_output=True, check=True, timeout=90)
     report = json.loads((root / "native.json").read_bytes())
     print(json.dumps(report))
-    expected = {"later-build-onboarding", "missing-hook-detected", "recovery-ui-only", "recovery-cleanup",
+    expected = {"account-choice-before-contact", "account-recovery-visible", "native-identity-only", "native-wrong-callback-denied",
+                "owner-role-options", "role-cancel-no-write", "role-editor-promoted", "role-editor-demoted",
+                "role-before-first-connection","role-restored-code-required","role-no-self-promotion","alignment-role-editor",
+                "owner-device-confirmation", "admin-code-required", "admin-code-cancelled", "admin-confirmed-once",
+                "ordinary-member-no-admin-code", "eligible-device-no-admin", "eligible-device-code-private", "read-only-no-admin-code",
+                "native-callback-private", "native-identity-fail-closed", "native-callback-closed",
+                "native-recovery-no-application", "account-and-device-distinct", "account-actions-cancel",
+                "prior-pending-recovery", "native-recovered-device-attached", "native-switched-during-identity",
+                "later-build-onboarding", "missing-hook-detected", "recovery-ui-only", "recovery-cleanup",
                 "later-build-resumes-binding", "later-build-preserves-journal", "later-build-shutdown",
                 "status-member-no-admin", "status-technical-details", "status-cleared-on-account-change",
                 "status-exact-filename-without-query", "setup-layout-transfers", "status-role-rechecked",

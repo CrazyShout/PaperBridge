@@ -77,6 +77,10 @@ export const panelStyles = `
   & .pb-group-title {font-size:14px;font-weight:600}
   & .pb-site {padding:0 0 14px;border-bottom:1px solid var(--rule)}
   & .pb-site-user {font-size:13px}
+  & .pb-resume {justify-content:space-between;gap:1px 8px;padding:8px 0}
+  & .pb-resume button {padding-inline:0}
+  & .pb-resume-intro {display:grid;gap:8px;padding-top:16px}
+  & .pb-resume-intro .pb-primary {margin-top:8px;min-height:36px}
   & .pb-requested {flex:1;font-weight:500}
   & .pb-privacy {margin:12px 0 18px}
   & .pb-verify-label {font-weight:500}
@@ -224,7 +228,23 @@ export const panelStyles = `
   & .pb-update-action {display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;grid-column:1/-1}
   & .pb-update-action .pb-explain {flex:1 1 200px}
   & .pb-remind {min-height:29px;padding:4px 10px}
-  & .pb-device-actions {display:flex;justify-content:flex-end;grid-column:1/-1}
+  & .pb-role-editor {display:grid;grid-column:1/-1;grid-template-columns:auto 1fr auto;
+    padding-top:12px;gap:8px 15px;border-top:1px solid var(--rule);align-items:center}
+  & .pb-role-editor label {display:flex;align-items:center;gap:12px;margin:0;font-size:12px}
+  & .pb-role-editor label>span {margin:0;white-space:nowrap}
+  & .pb-role-editor select {width:112px}
+  & .pb-role-editor :is(select,button) {height:31px;min-height:31px;font-size:12px;padding-block:4px}
+  & .pb-role-editor button:disabled {background:var(--hover);color:var(--muted);border-color:var(--edge);opacity:1}
+  & .pb-role-help {font-size:12px;color:var(--muted);line-height:18px}
+  & .pb-role-help[role=status] {color:var(--online)}
+  @container pb (max-width:576px) {
+    & .pb-role-editor {grid-template-columns:minmax(0,1fr) auto;gap:7px}
+    & .pb-role-editor label {gap:7px}
+    & .pb-role-editor select {width:min(105px,100%);padding-inline-start:6px;padding-inline-end:22px}
+    & .pb-role-editor button {grid-area:1/2;padding-inline:8px}
+    & .pb-role-help {grid-area:2/1/3/-1}
+  }
+  & .pb-device-actions {display:flex;justify-content:flex-end;flex-wrap:wrap;gap:6px 12px;grid-column:1/-1}
   & .pb-device-actions button {margin:0 0 -5px;font-size:12px}
   & .pb-content>.pb-note {border-top:1px solid var(--rule)}
   & .pb-gap-intro {display:flex;align-items:baseline;justify-content:space-between;gap:6px;

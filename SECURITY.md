@@ -12,6 +12,18 @@ A required update pauses the bound group’s cloud access for older devices. It 
 
 Before adding material, check which group is selected. An administrator may enable automatic upload of new stored files in that group for every writable device. The owner and administrators can change this policy. A shared profile cannot grant permission. The policy does not remove the ability to submit a manual upload. A read-only or revoked device cannot publish. Unlisted cloud candidates may remain after an interrupted publication.
 
+## Account recovery (0.22.0)
+
+When an operator enables [account recovery](docs/operations.md#account-recovery-in-0220), the initial manual review authorizes ordinary attachment access for the verified Zotero account in this specific group. Review existing grants before enabling it. Separate device credentials remain mandatory. Browser verification uses [Zotero OAuth 1.0a with identity=1](https://www.zotero.org/support/dev/web_api/v3/oauth). Identity recovery never reads desktop sync credentials or requests access to the personal library. Configure a dedicated application. Only the relay holds its secret. Do not submit the client secret, callback URL with parameters, verifier, receipt or browser history in support reports.
+
+The browser callback is restricted to a short-lived IPv4 loopback listener. The relay associates each one-use exchange with the site, group, sponsor, Zotero account, request, public key, bearer digest, receipt digest, role and grant revision. It obtains the user ID directly from Zotero, checks current group membership, and rechecks the grant and version policy at commit. A persisted device requires a pinned SSH connection and matching session. The feature trusts the host, the physical browser and the user's control of the Zotero account. Only initiate recovery from the device being added.
+
+Remove one device to invalidate its credentials while allowing the holder of the Zotero account to return. Revoke the entire account to stop re-entry, including after loss of a device with an active browser session. A recovered device never inherits management powers. Account grants retain an encrypted copy of the approved contact until account revocation, even when no device remains. Backups may contain earlier state.
+
+## Role changes
+
+Only the pinned owner may edit existing member roles on the private management route. Administrator elevation applies to one verified device and cannot transfer owner rights. A downgrade to member or reader removes that account's management privileges for this group. The service checks device bindings and role revisions inside the database transaction. Increased access requires fresh group permission checks. Reducing access cannot delete local copies or undo completed publications.
+
 ## Device approvals (0.13)
 
 Treat the group settings file as trusted routing information. Verify its source before submitting contact information. It contains a public host key and address, no grant. Never publish real settings. The local role receipt is informational. Only server-side grants enable actions. A declared email, name or numeric member ID is insufficient proof of identity. Verify the applicant through a known channel, including their actual Zotero ID and the code displayed on the requesting device. The service checks the roster and permissions using the sponsor credential. Keep operator access, profiles and backups private. Revocation stops future access and cannot erase downloaded copies. See the [operator runbook](docs/operations.md).

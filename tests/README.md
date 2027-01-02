@@ -2,6 +2,12 @@
 
 Use a clean checkout or extracted source with `npm ci --ignore-scripts` and `npm run check`. The automated suite uses temporary files, SQLite, loopback listeners and simulated upstream dependencies. It runs without Zotero credentials or a provider account. See the [results and limits](../docs/validation.md).
 
+## Zotero account recovery
+
+Run `node --test service/test/membership.test.mjs service/test/zotero-identity.test.mjs` and `node --experimental-transform-types --test tests/account-login.test.ts tests/invitation.test.ts tests/bootstrap.test.mjs`. These fixtures use a local SQLite relay and simulated browser, OAuth, storage and SSH transport. The authorized-keys helper reads the real fixture database. Tests exercise lost responses, account and device scope, client version changes, refusal after revocation, service rollback and read-only permissions.
+
+The native daily fixture uses the real loopback callback and OpenSSH key generator. It simulates browser launch, upstream identity and SSH transport, and verifies rejection, mid-flow account switches and a successful local binding. Use port 43119 only while free. Browser consent, provider acceptance, live account migration and public routing require a separate [operator trial](../docs/operations.md#account-recovery-in-0220).
+
 ## Missed attachment uploads
 
 Run `node --experimental-transform-types --test tests/gaps.test.mjs tests/controller.test.ts tests/transport.test.mjs` and `node --test service/test/membership.test.mjs`. The SQLite fixture checks paging across 2,048 records and deletion between pages. The controller and service tests cover retries, role changes, cross-account safety and commit-time checks. The native daily test creates two same-name PDFs with distinct keys and suppresses one add notification. The separate [live checklist](../docs/validation.md#missing-uploads-in-0200) requires an isolated group and authorized test accounts.

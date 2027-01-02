@@ -300,6 +300,8 @@ test('verified restore in a new directory preserves object references, invalidat
   const f = await setup(t);
   const s = await f.start();
   const epoch = s.store.db.prepare("SELECT value FROM meta WHERE name='epoch'").get().value;
+  s.store.db.prepare('INSERT INTO account_grants(site,group_id,sponsor,recipient,revision,role,privileged,contact,approved_at) VALUES(?,?,?,?,?,?,?,?,?)')
+    .run(randomUUID(),'123',randomUUID(),'8',randomUUID(),'member',0,s.store.seal('fixture'),Date.now());
   const response = await f.make('PUT');
   const original = await response.json();
   const dir = await mkdtemp(path.join(os.tmpdir(), 'paperbridge-backup-'));
@@ -316,6 +318,7 @@ test('verified restore in a new directory preserves object references, invalidat
   const restoredStore = await Store.open(restoredConfig, { create: false });
   try {
     assert.notEqual(restoredStore.db.prepare("SELECT value FROM meta WHERE name='epoch'").get().value, epoch);
+    assert.equal(restoredStore.db.prepare('SELECT count(*) n FROM account_grants').get().n,0);
     assert.deepEqual(restoredStore.manifest('123/ABCDEFGH').manifest, original);
     assert.throws(() => restoredStore.session(f.first.token), /needs_auth/);
     assert.deepEqual(await readFile(path.join(restored, 'staging/retained.pdf')), pdf);

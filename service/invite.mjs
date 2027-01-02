@@ -7,6 +7,7 @@ import { isIPv4 } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { sha, fail, checkMemberUser, checkPrivateDir, privateFileStat } from './common.mjs';
 import { requireVersion } from './client-policy.mjs';
+import { withdrawLast } from './account-grants.mjs';
 import { validUntil, enrolled } from './sponsor.mjs';
 import { ZoteroAuthority } from './zotero.mjs';
 
@@ -181,8 +182,14 @@ export async function revoke(config, inviteId) {
     db.exec('PRAGMA busy_timeout=3000');
     if (db.prepare("SELECT value FROM meta WHERE name='namespace'").get()?.value !== config.storageNamespace)
       throw fail(400, 'namespace_mismatch');
-    if (db.prepare('UPDATE invitations SET revoked=1 WHERE id=? AND revoked=0').run(inviteId).changes !== 1)
-      throw fail(404, 'invite_unavailable');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (db.prepare('UPDATE invitations SET revoked=1 WHERE id=? AND revoked=0').run(inviteId).changes !== 1)
+        throw fail(404,'invite_unavailable');
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_grants'").get())
+        withdrawLast(db,inviteId);
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
   } finally {
     db.close();
   }

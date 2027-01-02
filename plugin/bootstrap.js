@@ -4,9 +4,16 @@ var startupGeneration = 0;
 var loginTimer;
 var waitingGeneration;
 async function waitForMemberLogin(generation, host) {
-  const file = PathUtils.join(Zotero.Profile.dir, 'group-cloud-sync.json');
-  const config = await IOUtils.readJSON(file);
-  if (!config.relay || !config.expectedUserId || Zotero.Users.getCurrentUserID()) return false;
+  if (Zotero.Users.getCurrentUserID()) return false;
+  // start() already validated this profile before reporting account_changed.
+  // Do not read daily credentials here or resume a controller across accounts.
+  const daily = PathUtils.join(Zotero.Profile.dir, 'paperbridge', 'binding.json');
+  if (!(await IOUtils.exists(daily))) {
+    const file = PathUtils.join(Zotero.Profile.dir, 'group-cloud-sync.json');
+    const config = await IOUtils.readJSON(file);
+    if (!config.relay || !config.expectedUserId) return false;
+  }
+  if (generation !== startupGeneration) return true;
   waitingGeneration = generation;
   function check() {
     if (generation !== startupGeneration || generation !== waitingGeneration) return;

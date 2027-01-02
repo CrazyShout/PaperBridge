@@ -191,6 +191,7 @@ export class Store {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       this.db.prepare('DELETE FROM sponsor_leases WHERE owner=?').run(target.owner);
+      this.db.prepare('DELETE FROM account_grants WHERE sponsor=?').run(target.owner);
       this.db.prepare('DELETE FROM sessions WHERE hash=? AND owner=?').run(sha(token), target.owner);
       this.db.prepare('DELETE FROM meta WHERE name=?').run('previous:' + target.owner);
       this.db.exec('COMMIT');

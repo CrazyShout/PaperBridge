@@ -1,5 +1,15 @@
 # PaperBridge changes
 
+## 0.22.0 · Account recovery and member roles
+
+- Keep approvals for one Zotero account within one group. Reinstalling or using a second computer can reuse that decision after identity-only OAuth and a fresh group check. Existing installations keep their credentials.
+- Recover from an older pending request without resubmitting it. Keep admin privileges on explicitly approved devices.
+- Let the pinned owner change an approved member's role from device details. Management is granted to the selected device. Returning to member or reader revokes that account's management rights in this group. Existing devices keep their credentials.
+- Allow the pinned owner to confirm administrator rights on a recovered device using a short-lived code. The owner device stays pinned.
+- Handle a Windows setup race where the key generator finished before the plugin closed its input stream. A failed command or invalid public key still stops enrollment.
+- Show how devices joined. Administrators can retire one device or revoke all access for the account. A normal upgrade does not require a new login.
+- Enable the feature only with a private OAuth application file. The previous application, invitation and SSH routes remain available. See the [operator guide](docs/operations.md#account-recovery-in-0220).
+
 ## 0.21.1 · Zotero 11 compatibility
 
 - Restore existing installations disabled after updating Zotero to 11. The same XPI works on macOS and Windows x64. Keep the current profile, group approval and pending work.
