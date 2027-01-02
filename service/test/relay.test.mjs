@@ -171,13 +171,30 @@ async function fixture(t, opts = {}) {
   c.openlistOrigin = 'http://127.0.0.1:' + ol.address().port;
   await writeFile(c.openlistTokenFile, 'local-fixture', { mode: 0o600 });
   const a = await enroll(c, 'local-key', c.groups, { write: true }, { authority });
-  const s = await startService(c, { authority });
+  // A timed-out node:test can run its hooks while the test body is still
+  // waiting on a simulated network event. Track restarts too: the original
+  // server may already have been closed, and finally may never be reached.
+  const servers = new Set();
+  const start = async (config, deps) => {
+    t.signal.throwIfAborted();
+    const service = await startService(config, deps);
+    if (t.signal.aborted) {
+      await service.close();
+      t.signal.throwIfAborted();
+    }
+    servers.add(service);
+    return service;
+  };
   t.after(async () => {
     state.unblock?.();
-    await s.close();
-    ol.closeAllConnections();
-    await new Promise((r) => ol.close(r));
+    try {
+      await Promise.all([...servers].map(service => service.close()));
+    } finally {
+      ol.closeAllConnections();
+      await new Promise((r) => ol.close(r));
+    }
   });
+  const s = await start(c, { authority });
   const root = 'http://127.0.0.1:' + s.port + '/v1/groups/123/items/FILE0001';
   const headers = { Authorization: 'Bearer ' + a.token, Connection: 'close' };
   const put = (op = randomUUID(), key = 'FILE0001') =>
@@ -196,7 +213,7 @@ async function fixture(t, opts = {}) {
       headers: wait ? { ...headers, 'X-PaperBridge-Reader': '1/test-bridge' } : headers,
       signal,
     });
-  return { authority, headers, root, s, c, state, put, get, stage: path.join(c.stateDir, 'staging') };
+  return { authority, headers, root, s, c, state, put, get, start, stage: path.join(c.stateDir, 'staging') };
 }
 test('new publication, replay, independent readback and peer retrieval through native HTTP', async (t) => {
   const f = await fixture(t),
@@ -426,7 +443,7 @@ test('server misses once after restart, then serves queued readers with fresh au
   const f = await fixture(t, { readCacheBytes: bytes.length });
   assert.equal((await f.put()).status, 200);
   await f.s.close();
-  const r = await startService(f.c, { authority: f.authority });
+  const r = await f.start(f.c, { authority: f.authority });
   try {
     const responses = await Promise.all(
       Array.from({ length: 8 }, () =>
@@ -477,7 +494,7 @@ test('startup prefetch requires live sponsor and item checks, clients still need
       return f.authority.inspect(...args);
     },
   };
-  const s = await startService(config, { authority });
+  const s = await f.start(config, { authority });
   try {
     await s.warmed;
     assert.equal(checks, 2);
@@ -657,7 +674,7 @@ test('link warming resolves one signed proxy without reading a PDF, and never gr
   assert.equal((await f.put()).status, 200);
   await f.s.close();
   const c = { ...f.c, warmLinks: 1, autoRenewSponsor: '1', memberPort: 23190, readCacheBytes: bytes.length };
-  const s = await startService(c, {authority:f.authority});
+  const s = await f.start(c, {authority:f.authority});
   try {
     await s.warmed;
     assert.equal(f.state.heads,1);
@@ -821,7 +838,7 @@ test('pressure defers startup, recovers once at idle, evicts and still serves fo
   assert.equal((await f.put()).status, 200);
   await f.s.close();
   const clock = pressureClock(t, 24);
-  const s = await startService({
+  const s = await f.start({
     ...f.c, readCacheBytes:bytes.length, warmRecent:1, warmLinks:1,
     autoRenewSponsor:'1', memberPort:23190,
   }, {authority:f.authority, memoryProbe:clock.memoryProbe});
@@ -863,7 +880,7 @@ test('pressure interrupts only the speculative body and releases its staging cha
     started.resolve();
     return closed.promise;
   };
-  const s = await startService({
+  const s = await f.start({
     ...f.c, readCacheBytes:bytes.length, warmRecent:1, autoRenewSponsor:'1', memberPort:23190,
   }, {authority:f.authority, memoryProbe:clock.memoryProbe});
   try {
@@ -872,6 +889,7 @@ test('pressure interrupts only the speculative body and releases its staging cha
     await closed.promise;
     await s.warmed;
     const receiving = Promise.withResolvers(), finish = Promise.withResolvers();
+    f.state.unblock = finish.resolve;
     f.state.hold = () => { receiving.resolve(); return finish.promise; };
     const user = fetch('http://127.0.0.1:' + s.port + '/v1/groups/123/items/FILE0001/content',
       {headers:{...f.headers,'X-PaperBridge-Reader':'1/test-bridge','X-PaperBridge-SHA256':expected.sha256}});
@@ -897,7 +915,7 @@ test('pressure cancels an in-flight background HEAD and frees the reader', {time
     started.resolve();
     return closed.promise;
   };
-  const s = await startService({
+  const s = await f.start({
     ...f.c, readCacheBytes:bytes.length, warmLinks:1, autoRenewSponsor:'1', memberPort:23190,
   }, {authority:f.authority, memoryProbe:clock.memoryProbe});
   try {
@@ -921,7 +939,7 @@ test('a slow link yields to its neighbor and is tried once more without opening 
     order.push(res.req.url.split('/').at(-3));
     if(order.length===1) return new Promise(resolve=>res.once('close',resolve));
   };
-  const s=await startService({...f.c,memberPort:23190,warmLinks:2,autoRenewSponsor:'1'},
+  const s=await f.start({...f.c,memberPort:23190,warmLinks:2,autoRenewSponsor:'1'},
     {authority:f.authority, memoryProbe:()=>64*1048576});
   try {
     await s.warmed;
@@ -971,7 +989,8 @@ for (const mode of ['overlap','tight','revoked','pressure','stop','reader','leas
         if(mode==='proxy failure')res.statusCode=403;
       }
     };
-    const s=await startService({...f.c,readCacheBytes:bytes.length,warmLinks:3,
+    f.state.unblock = () => { pending.resolve(); release.resolve(); };
+    const s=await f.start({...f.c,readCacheBytes:bytes.length,warmLinks:3,
       autoRenewSponsor:'1',memberPort:23190},{authority:f.authority,memoryProbe:clock.memoryProbe});
     try{
       await start.promise;
@@ -1035,7 +1054,7 @@ test('four deferred startup HEADs resume serially after reauthorization with no 
     }
   };
   f.state.requests=[];
-  const s=await startService({...f.c,memberPort:23190,warmLinks:4,autoRenewSponsor:'1'},
+  const s=await f.start({...f.c,memberPort:23190,warmLinks:4,autoRenewSponsor:'1'},
     {authority:f.authority,memoryProbe:()=>64*1048576});
   try{
     await s.warmed;
@@ -1065,7 +1084,7 @@ test('periodic preparation only refreshes expired hints, never refetches a cache
     return interval(fn,ms,...args);
   });
   t.mock.method(globalThis,'clearInterval',id=>id===token?stopped.add(id):clear(id));
-  const s = await startService(c,{authority:f.authority});
+  const s = await f.start(c,{authority:f.authority});
   try {
     await s.warmed;
     assert.equal(f.state.heads,1);
@@ -1090,9 +1109,8 @@ async function queueFixture(t, count = 3) {
   for (const key of ['FILE0001', 'FILE0002', 'FILE0003', 'FILE0004'].slice(0,count))
     assert.equal((await f.put(undefined, key)).status, 200);
   await f.s.close();
-  f.s = await startService(f.c, { authority: f.authority });
+  f.s = await f.start(f.c, { authority: f.authority });
   const gate = Promise.withResolvers(), entered = Promise.withResolvers();
-  t.after(async () => { gate.resolve(); await f.s.close(); });
   f.state.unblock = gate.resolve;
   f.state.hold = () => { entered.resolve(); return gate.promise; };
   f.read = (n, signal, digest = expected.sha256) =>
@@ -1118,9 +1136,9 @@ for (const disconnect of [false,true]) {
       const f=await fixture(t,{readCacheBytes:bytes.length});
       for(const key of ['FILE0001','FILE0002']) assert.equal((await f.put(undefined,key)).status,200);
       await f.s.close();
-      const s=await startService(f.c,{authority:f.authority});
+      const s=await f.start(f.c,{authority:f.authority});
       const first=Promise.withResolvers(), proceed=Promise.withResolvers(), checked=Promise.withResolvers();
-      t.after(async()=>{proceed.resolve();await s.close();});
+      f.state.unblock = proceed.resolve;
       const paths=[];
       const inspect=f.authority.inspect;
       f.authority.inspect=async(...args)=>{
@@ -1313,6 +1331,7 @@ test('one checked cache response may drain while the next reader works, still ei
   for(let i=0;i<3;i++)await (await read(i)).arrayBuffer();
   const prior=f.state.reads;
   const gates=[Promise.withResolvers(),Promise.withResolvers()];
+  f.state.unblock = () => { for (const gate of gates) gate.resolve(); };
   const entered=[Promise.withResolvers(),Promise.withResolvers()];
   let active=0, peak=0, calls=0;
   f.s.server.prependListener('request',(req,res)=>{

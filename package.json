@@ -14,7 +14,7 @@
     "test:protocol": "node --experimental-transform-types --test tests/*.test.mjs",
     "profiles": "python3 scripts/provision_profile.py",
     "fixture-server": "node scripts/fixture-server.mjs",
-    "test:service": "node --test service/test/*.test.mjs",
+    "test:service": "node --test --test-concurrency=2 service/test/*.test.mjs",
     "check": "npm run typecheck && npm test && npm run test:protocol && npm run test:service && python3 -B -m unittest discover -s tests -p \"*_test.py\" && npm run build",
     "package:webdav": "python3 scripts/package_onedrive.py --webdav",
     "package:onedrive": "python3 scripts/package_onedrive.py",
